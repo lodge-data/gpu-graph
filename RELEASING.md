@@ -30,7 +30,9 @@ Advisories), which `SECURITY.md` points to.
 2. Merge to `main` once `ci` is green.
 3. Publish a GitHub release tagged `v<version>` and approve the `npm`
    deployment. The `publish` workflow checks that the tag matches the version,
-   runs the tests, builds and publishes with provenance.
+   then builds, tests and packs the tarball in one job. A second job, the only
+   one that can mint an npm token, publishes that tarball with provenance. It
+   never installs dependencies, so no install script runs next to the token.
 4. Check it from a clean directory:
 
    ```bash

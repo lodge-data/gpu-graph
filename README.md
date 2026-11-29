@@ -56,7 +56,7 @@ Make a Vite app, add the package and lay out a 200,000-node test graph into
 its `public/` folder:
 
 ```bash
-npm create vite@latest my-graph -- --template vanilla-ts --no-interactive
+npm create vite@9.4.0 my-graph -- --template vanilla-ts --no-interactive
 cd my-graph
 npm install @lodge-labs/gpu-graph @deck.gl/core @deck.gl/layers
 npx gpu-graph-layout --synthetic 200000 -o public/graph.ggraph

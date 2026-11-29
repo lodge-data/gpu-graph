@@ -32,7 +32,9 @@ const FLAG_LABELS = 8;
 const HEADER_BYTES = 20;
 
 function align4(value: number): number {
-  return (value + 3) & ~3;
+  // Arithmetic, not bit masks: a column of 2 GiB or more would overflow a
+  // 32-bit mask and wrap the offset negative.
+  return Math.ceil(value / 4) * 4;
 }
 
 export interface EncodableGraph extends Omit<StaticGraph, "labelAt"> {
@@ -184,6 +186,11 @@ export function decodeGraph(source: ArrayBuffer | Uint8Array): StaticGraph {
   let labelAt: StaticGraph["labelAt"];
   if (flags & FLAG_LABELS) {
     const labelOffsets = take(Uint32Array, n + 1);
+    for (let index = 0; index < n; index += 1) {
+      if (labelOffsets[index] > labelOffsets[index + 1]) {
+        throw new RangeError(`.ggraph label offsets decrease at node ${index}.`);
+      }
+    }
     const labelBytes = take(Uint8Array, labelOffsets[n]);
     const decoder = new TextDecoder();
     labelAt = (index: number) => {

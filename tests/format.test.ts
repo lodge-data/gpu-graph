@@ -56,6 +56,19 @@ describe("ggraph format", () => {
     expect(() => decodeGraph(wrong)).toThrow(/magic/);
   });
 
+  it("rejects label offsets that run backwards instead of returning wrong labels", () => {
+    const bytes = encodeGraph(sample());
+    // "alpha", null, "東京" are stored as offsets 0, 5, 5, 11.
+    const words = new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength >> 2);
+    const at = words.findIndex(
+      (word, index) =>
+        word === 0 && words[index + 1] === 5 && words[index + 2] === 5 && words[index + 3] === 11,
+    );
+    expect(at).toBeGreaterThan(0);
+    words[at + 1] = 9;
+    expect(() => decodeGraph(bytes)).toThrow(/label offsets decrease at node 1/);
+  });
+
   it("rejects an edge endpoint outside the node set", () => {
     const graph = sample();
     graph.edges = Uint32Array.from([0, 1, 1, 9]);
