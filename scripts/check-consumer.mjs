@@ -149,12 +149,30 @@ async function checkInBrowser(url) {
     const drawnMs = Date.now() - started;
     if (values.screenshot) await page.screenshot({ path: values.screenshot });
     // Find a node under the cursor (the renderer shows a pointer there) and click it.
+    // deck.gl picks hover on the next frame, so the cursor read right after a
+    // move can belong to the previous position: confirm each candidate (and the
+    // point before it) after two frames have drawn.
+    const pointerAt = async (x, y, settle) => {
+      await page.mouse.move(x, y);
+      return page.evaluate(async (wait) => {
+        if (wait) {
+          for (let frame = 0; frame < 2; frame += 1) {
+            await new Promise((resolveFrame) => requestAnimationFrame(resolveFrame));
+          }
+        }
+        return getComputedStyle(document.querySelector("canvas")).cursor === "pointer";
+      }, settle);
+    };
     let hit = null;
+    let previous = null;
     for (let y = 120; y <= 680 && !hit; y += 16) {
       for (let x = 160; x <= 1120 && !hit; x += 16) {
-        await page.mouse.move(x, y);
-        const cursor = await page.evaluate(() => getComputedStyle(document.querySelector("canvas")).cursor);
-        if (cursor === "pointer") hit = { x, y };
+        if (await pointerAt(x, y, false)) {
+          for (const candidate of [previous, { x, y }]) {
+            if (!hit && candidate && (await pointerAt(candidate.x, candidate.y, true))) hit = candidate;
+          }
+        }
+        previous = { x, y };
       }
     }
     if (hit) {
