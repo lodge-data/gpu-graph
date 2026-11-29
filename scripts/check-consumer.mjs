@@ -133,8 +133,9 @@ async function checkInBrowser(url) {
     page.on("console", async (message) => {
       if (message.type() === "error") errors.push(message.text());
       if (message.type() !== "log" || message.args().length === 0) return;
-      const value = await message.args()[0].jsonValue().catch(() => null);
-      if (value && typeof value.id === "number") clicks.push(value);
+      // Every logged value is kept: the quickstart logs null for a click that
+      // picked no node, which is a different failure from no click at all.
+      clicks.push(await message.args()[0].jsonValue().catch((error) => `unserializable: ${error}`));
     });
     const started = Date.now();
     await page.goto(url, { waitUntil: "load" });
@@ -217,6 +218,9 @@ try {
   if (result.drawnShare <= 0.01) fail("the graph did not draw");
   if (!result.hit) fail("no node found under the cursor");
   if (result.clicks.length === 0) fail("clicking a node logged nothing");
+  if (!result.clicks.some((value) => value && typeof value.id === "number")) {
+    fail("clicking a node logged no node (the click picked nothing under the pointer)");
+  }
   console.error("check-consumer: ok");
 } finally {
   server?.kill();
