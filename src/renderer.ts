@@ -27,9 +27,11 @@ import {
   viewportBoundsFromState,
   type ViewportBounds,
 } from "./bounds.ts";
+import { ClickTracker } from "./click.ts";
 import { DEFAULT_LABEL_COLOR } from "./colors.ts";
 import { createGraphDeck } from "./deck.ts";
 import { ARROW_BASE_EDGE_LIMIT, edgeArrowWorldLength } from "./edgeArrows.ts";
+import { NODE_PICKING_RADIUS_PX } from "./lasso.ts";
 import { shouldFitView, type FitViewRecord } from "./fit.ts";
 import {
   declutterLabels,
@@ -183,6 +185,14 @@ export class GpuGraph {
   private windowRequestedAt = 0;
   private lastWindowMs = 0;
   private destroyed = false;
+  private readonly clickTracker = new ClickTracker();
+  // Clicks are recognized here, not by deck.gl's tap timer (see click.ts).
+  private readonly pointerListeners: [string, (event: PointerEvent) => void][] = [
+    ["pointerdown", (event) => this.clickTracker.down(event)],
+    ["pointermove", (event) => this.clickTracker.move(event)],
+    ["pointercancel", () => this.clickTracker.cancel()],
+    ["pointerup", (event) => this.handlePointerUp(event)],
+  ];
   private edgeLimitPolicy: (zoom: number) => number | null;
 
   constructor(options: GpuGraphOptions) {
@@ -206,7 +216,6 @@ export class GpuGraph {
     }
     this.deck.setProps({
       onHover: (info: PickingInfo) => this.handleHover(info),
-      onClick: (info: PickingInfo) => this.handleClick(info),
     });
     this.streamer = createViewportStreamer({
       source: options.source,
@@ -215,6 +224,9 @@ export class GpuGraph {
       onWindow: (window) => this.showWindow(window),
       onError: (error) => this.reportError(error),
     });
+    for (const [type, listener] of this.pointerListeners) {
+      options.container.addEventListener(type, listener as EventListener);
+    }
     this.resizeObserver = new ResizeObserver(() => this.measure());
     this.resizeObserver.observe(options.container);
     this.measure();
@@ -298,6 +310,9 @@ export class GpuGraph {
 
   destroy(): void {
     this.destroyed = true;
+    for (const [type, listener] of this.pointerListeners) {
+      this.options.container.removeEventListener(type, listener as EventListener);
+    }
     this.resizeObserver.disconnect();
     this.streamer.destroy();
     this.deck?.finalize();
@@ -534,8 +549,16 @@ export class GpuGraph {
     this.options.onNodeHover?.(next === null ? null : this.nodeEvent(next));
   }
 
-  private handleClick(info: PickingInfo): void {
-    const index = this.pickedIndex(info);
-    this.options.onNodeClick?.(index >= 0 ? this.nodeEvent(index) : null);
+  private handlePointerUp(event: PointerEvent): void {
+    if (!this.clickTracker.up(event) || !this.deck || !this.options.onNodeClick) return;
+    const rect = this.options.container.getBoundingClientRect();
+    const info = this.deck.pickObject({
+      x: event.clientX - rect.left,
+      y: event.clientY - rect.top,
+      radius: NODE_PICKING_RADIUS_PX,
+      layerIds: [NODE_LAYER_ID],
+    });
+    const index = info ? this.pickedIndex(info) : -1;
+    this.options.onNodeClick(index >= 0 ? this.nodeEvent(index) : null);
   }
 }
