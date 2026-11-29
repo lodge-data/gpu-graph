@@ -72,21 +72,30 @@ function packTarball(destination) {
   return join(destination, name);
 }
 
-function startPreview(cwd, port) {
+// Readiness is a served page, not a log line: Vite colors its startup banner
+// on CI (GitHub Actions turns color on), which splits the URL with escape codes.
+async function startPreview(cwd, port) {
   const server = spawn("npx", ["vite", "preview", "--host", "127.0.0.1", "--port", port, "--strictPort"], {
     cwd,
-    stdio: ["ignore", "pipe", "inherit"],
+    stdio: ["ignore", "inherit", "inherit"],
   });
-  return new Promise((resolvePromise, reject) => {
-    const timer = setTimeout(() => reject(new Error("vite preview did not start in 30 s")), 30_000);
-    server.stdout.on("data", (chunk) => {
-      if (String(chunk).includes(`127.0.0.1:${port}`)) {
-        clearTimeout(timer);
-        resolvePromise(server);
-      }
-    });
-    server.on("exit", (code) => reject(new Error(`vite preview exited with ${code}`)));
+  let exitCode = null;
+  server.on("exit", (code) => {
+    exitCode = code;
   });
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    if (exitCode !== null) throw new Error(`vite preview exited with ${exitCode}`);
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/`);
+      if (response.ok) return server;
+    } catch {
+      // Not listening yet.
+    }
+    await new Promise((resolveDelay) => setTimeout(resolveDelay, 250));
+  }
+  server.kill();
+  throw new Error("vite preview did not serve the page in 30 s");
 }
 
 /** Share of screenshot pixels that differ from the page background. */
