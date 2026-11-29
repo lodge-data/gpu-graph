@@ -178,7 +178,8 @@ async function checkInBrowser(url) {
     }
     if (hit) {
       await page.mouse.click(hit.x, hit.y);
-      await page.waitForTimeout(500);
+      const clickDeadline = Date.now() + 5_000;
+      while (clicks.length === 0 && Date.now() < clickDeadline) await page.waitForTimeout(100);
     }
     return { drawnShare: share, drawnMs, hit, clicks, errors };
   } finally {

@@ -46,4 +46,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      - run: npm run check:consumer
+      # 20k nodes, not the README's 200k: CI has no GPU, and a software pick of
+      # 200k nodes takes about 0.75 s, past the 250 ms deck.gl allows a press to
+      # still count as a click. Every other step runs as the README has it.
+      - run: npm run check:consumer -- --nodes 20000
