@@ -1,0 +1,35 @@
+# Publishes to npm with trusted publishing when a GitHub release is published.
+# No npm token is stored anywhere: npm trusts this workflow in this repository.
+# Active only in the public gpu-graph repository, after the first release
+# (see RELEASING.md).
+name: publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  npm:
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Check the tag matches the package version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          test "v${version}" = "${GITHUB_REF_NAME}" || { echo "tag ${GITHUB_REF_NAME} != v${version}"; exit 1; }
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --access public --provenance
