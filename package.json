@@ -1,17 +1,26 @@
 {
   "name": "@lodge-labs/gpu-graph",
   "version": "0.1.0",
-  "description": "Draw and stream million-node graphs in the browser with WebGL. Typed-array rendering, viewport streaming by importance rank, and a precompute layout.",
+  "description": "WebGL graph visualization for million-node networks in the browser: typed-array rendering, viewport streaming by importance rank, and a precomputed multilevel force layout. Built on deck.gl.",
   "keywords": [
     "graph",
+    "graph-visualization",
+    "network-visualization",
     "network",
     "visualization",
     "webgl",
     "deck.gl",
+    "deckgl",
     "gpu",
     "large-graph",
+    "large-graphs",
+    "graph-rendering",
     "force-layout",
-    "streaming"
+    "force-directed",
+    "graph-layout",
+    "knowledge-graph",
+    "streaming",
+    "typed-arrays"
   ],
   "license": "MIT",
   "author": "Lodge Labs, Inc. (https://lodgelabs.ai)",
