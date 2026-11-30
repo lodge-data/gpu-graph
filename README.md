@@ -8,7 +8,8 @@ Draw and explore million-node graphs in the browser at full frame rate.
 
 ![A 1,000,000-node graph drawn by gpu-graph](docs/screenshot.png)
 
-gpu-graph is a WebGL graph renderer built on deck.gl. It does three things:
+gpu-graph is a WebGL graph visualization library for large networks, built on
+deck.gl. It does three things:
 
 1. **Typed-array rendering.** Nodes, edges and labels go to the GPU as flat
    `Float32Array` and `Uint8Array` columns. There is no object per node, so a

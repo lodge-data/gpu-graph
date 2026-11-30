@@ -5,6 +5,14 @@ All notable changes to this package are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may
 change the API.
 
+## Unreleased
+
+### Changed
+
+- The npm description and keywords, and the README's opening line, now name
+  the category (graph visualization, network visualization) that people search
+  for.
+
 ## 0.1.0
 
 First public release.
