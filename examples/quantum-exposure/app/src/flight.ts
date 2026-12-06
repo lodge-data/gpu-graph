@@ -2,7 +2,7 @@
  * Camera moves: frame a box, and fly between two views.
  */
 
-import type { GpuGraph, ViewportBounds } from "../../../../src/index.ts";
+import { fitViewState, type GpuGraph, type ViewportBounds } from "../../../../src/index.ts";
 
 export interface View {
   x: number;
@@ -11,24 +11,19 @@ export interface View {
 }
 
 /** The view that fits ``bounds`` into the part of the canvas the panel does
- *  not cover, with ``padding`` as a fraction of that area on each side. */
+ *  not cover, with ``padding`` as a fraction of that area's shorter side. */
 export function viewForBounds(
   bounds: ViewportBounds,
   size: { width: number; height: number },
   covered: { left: number; bottom: number },
   padding: number,
 ): View {
-  const width = Math.max(1, size.width - covered.left);
-  const height = Math.max(1, size.height - covered.bottom);
-  const spanX = Math.max(1e-6, bounds.maxX - bounds.minX);
-  const spanY = Math.max(1e-6, bounds.maxY - bounds.minY);
-  const scale = Math.min((width * (1 - 2 * padding)) / spanX, (height * (1 - 2 * padding)) / spanY);
-  const zoom = Math.log2(scale);
-  // Center the box in the uncovered area: shift the camera by half the
-  // covered strip, in world units.
-  const x = (bounds.minX + bounds.maxX) / 2 - covered.left / 2 / scale;
-  const y = (bounds.minY + bounds.maxY) / 2 + covered.bottom / 2 / scale;
-  return { x, y, zoom };
+  const shorter = Math.min(size.width - covered.left, size.height - covered.bottom);
+  const view = fitViewState(bounds, size, {
+    padding: Math.max(0, padding * shorter),
+    insets: { left: covered.left, bottom: covered.bottom },
+  });
+  return { x: view.target[0], y: view.target[1], zoom: view.zoom };
 }
 
 let flight = 0;

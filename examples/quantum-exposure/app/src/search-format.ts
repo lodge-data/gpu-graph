@@ -22,12 +22,22 @@ export interface Hit {
   spam: boolean;
 }
 
+/** The ecosystem of a data file's one-letter code. */
+export function ecosystemOf(code: "n" | "p"): Ecosystem {
+  return code === "n" ? "npm" : "pypi";
+}
+
+/** How the registry writes its own name. */
+export function ecosystemLabel(ecosystem: Ecosystem): string {
+  return ecosystem === "npm" ? "npm" : "PyPI";
+}
+
 export function parseLine(line: string): Hit | null {
   const [name, eco, distance, drawn, target, dependents, spam] = line.split("\t");
   if (!name || (eco !== "n" && eco !== "p")) return null;
   return {
     name,
-    ecosystem: eco === "n" ? "npm" : "pypi",
+    ecosystem: ecosystemOf(eco),
     distance: distance === "" ? null : Number(distance),
     drawn: drawn === "1",
     target: target === "" ? null : Number(target),

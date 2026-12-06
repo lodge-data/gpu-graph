@@ -9,6 +9,7 @@
  */
 
 import {
+  ecosystemLabel,
   matchName,
   packagePath,
   packageTitle,
@@ -31,10 +32,10 @@ interface Preview {
 }
 
 const SITE_TITLE = "Quantum exposure map of npm and PyPI | Lodge";
-const SITE_DESCRIPTION =
-  "915,530 npm and PyPI packages, colored by dependency hops to an RSA or elliptic-curve library. Search any package.";
+const SITE_DESCRIPTION_TAIL = "colored by dependency hops to an RSA or elliptic-curve library. Search any package.";
 
 let startsPromise: Promise<string[]> | null = null;
+let descriptionPromise: Promise<string> | null = null;
 
 async function asset(env: Env, origin: string, path: string): Promise<Response> {
   const response = await env.ASSETS.fetch(new Request(new URL(path, origin)));
@@ -55,6 +56,22 @@ function shardStarts(env: Env, origin: string): Promise<string[]> {
   return startsPromise;
 }
 
+/** The home page's description, with the drawn count from meta.json. */
+function siteDescription(env: Env, origin: string): Promise<string> {
+  if (!descriptionPromise) {
+    descriptionPromise = asset(env, origin, "/data/meta.json")
+      .then((response) => response.json() as Promise<{ drawnNodes: number }>)
+      .then((meta) => `${meta.drawnNodes.toLocaleString("en-US")} npm and PyPI packages, ${SITE_DESCRIPTION_TAIL}`);
+    descriptionPromise.catch(() => {
+      descriptionPromise = null;
+    });
+  }
+  return descriptionPromise.catch((error: unknown) => {
+    console.error("meta.json failed", error);
+    return `npm and PyPI packages, ${SITE_DESCRIPTION_TAIL}`;
+  });
+}
+
 async function findPackage(env: Env, origin: string, ecosystem: Hit["ecosystem"], name: string): Promise<Hit | null> {
   const starts = await shardStarts(env, origin);
   const shard = shardOf(starts, name.toLowerCase());
@@ -67,7 +84,7 @@ function hops(count: number): string {
 }
 
 function packagePreview(hit: Hit, origin: string): Preview {
-  const registry = hit.ecosystem === "npm" ? "npm" : "PyPI";
+  const registry = ecosystemLabel(hit.ecosystem);
   const url = new URL(packagePath(hit.ecosystem, hit.name), origin).toString();
   if (hit.spam) {
     return { title: spamTitle(hit.name), description: SPAM_REASON, url };
@@ -133,21 +150,20 @@ export default {
     if ((request.method !== "GET" && request.method !== "HEAD") || (!target && url.pathname !== "/")) {
       return env.ASSETS.fetch(request);
     }
-    const page = await asset(env, url.origin, "/index.html");
-    const home: Preview = {
-      title: SITE_TITLE,
-      description: SITE_DESCRIPTION,
-      url: new URL("/", url.origin).toString(),
-    };
-    if (!target) return rewrite(page, home, url.origin);
-    try {
-      const hit = await findPackage(env, url.origin, target.ecosystem, target.name);
-      // An unknown name still gets the app, which says it is not in the
-      // snapshot, with the site's own preview.
-      return rewrite(page, hit ? packagePreview(hit, url.origin) : home, url.origin);
-    } catch (error) {
-      console.error("package preview failed", error);
-      return rewrite(page, home, url.origin);
-    }
+    const lookup = target
+      ? findPackage(env, url.origin, target.ecosystem, target.name).catch((error: unknown) => {
+          console.error("package preview failed", error);
+          return null;
+        })
+      : Promise.resolve(null);
+    const [page, description, hit] = await Promise.all([
+      asset(env, url.origin, "/index.html"),
+      siteDescription(env, url.origin),
+      lookup,
+    ]);
+    const home: Preview = { title: SITE_TITLE, description, url: new URL("/", url.origin).toString() };
+    // An unknown name still gets the app, which says it is not in the
+    // snapshot, with the site's own preview.
+    return rewrite(page, hit ? packagePreview(hit, url.origin) : home, url.origin);
   },
 };

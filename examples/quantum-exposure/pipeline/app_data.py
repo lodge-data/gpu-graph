@@ -42,17 +42,15 @@ from __future__ import annotations
 import argparse
 import json
 import shutil
-import sys
-import time
 from pathlib import Path
 
 import numpy as np
+import pyarrow as pa
 import pyarrow.parquet as pq
 
-UNREACHED = 255
-# build.py's reason codes in full/excluded.u8.
-NOT_A_PACKAGE = 1
-SPAM = (2, 3)
+from build import DEPENDS_ON_SPAM, NOT_A_PACKAGE, SPAM_HUB, UNREACHED, log
+
+SPAM = (SPAM_HUB, DEPENDS_ON_SPAM)
 SHARD_TARGET_BYTES = 128 * 1024
 DETAIL_BLOCK = 1024
 TOP_SUGGESTIONS = 8
@@ -62,8 +60,6 @@ MAX_TOP_PREFIX = 3
 DESCRIPTION_CHARS = 140
 
 
-def log(message: str) -> None:
-    print(f"[{time.strftime('%H:%M:%S')}] {message}", file=sys.stderr, flush=True)
 
 
 def common_prefix(a: str, b: str) -> str:
@@ -143,9 +139,6 @@ def main() -> None:
     order_by_id = np.argsort(nodes["id"].to_numpy())
     names = nodes["name"].to_numpy(zero_copy_only=False)[order_by_id]
     systems = nodes["system"].to_numpy(zero_copy_only=False)[order_by_id]
-    versions = nodes["version"].to_numpy(zero_copy_only=False)[order_by_id]
-    deprecated = nodes["deprecated"].to_numpy(zero_copy_only=False)[order_by_id]
-    descriptions = nodes["description"].to_numpy(zero_copy_only=False)[order_by_id]
     n = len(names)
     full = args.build / "full"
     distance = np.fromfile(full / "distance.u8", dtype=np.uint8)
@@ -162,6 +155,12 @@ def main() -> None:
         raise ValueError("positions and package_ids disagree; rerun layout.ts")
     if not np.array_equal(drawn_index[package_ids], np.arange(package_ids.size)):
         raise ValueError("drawn_index does not match package_ids; rerun build.py and layout.ts")
+    # Only drawn packages have details, so convert only their text columns,
+    # indexed by drawn index.
+    drawn_rows = pa.array(order_by_id[package_ids])
+    versions = nodes["version"].take(drawn_rows).to_numpy(zero_copy_only=False)
+    deprecated = nodes["deprecated"].take(drawn_rows).to_numpy(zero_copy_only=False)
+    descriptions = nodes["description"].take(drawn_rows).to_numpy(zero_copy_only=False)
 
     # --- search
     log("search lines")
@@ -203,16 +202,16 @@ def main() -> None:
                 hop = int(via[hop])
             if not exposed[i]:
                 path = path[:1]
-            description = " ".join(str(descriptions[i]).split())
+            description = " ".join((descriptions[drawn] or "").split())
             if len(description) > DESCRIPTION_CHARS:
                 description = description[: DESCRIPTION_CHARS - 3].rstrip() + "..."
             block.append([
                 names[i],
                 eco[i],
-                versions[i],
+                versions[drawn],
                 int(distance[i]) if exposed[i] else None,
                 int(dependents[i]),
-                bool(deprecated[i]),
+                bool(deprecated[drawn]),
                 description,
                 path,
             ])

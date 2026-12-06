@@ -36,8 +36,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import csv
-import gzip
 import json
 import sys
 import time
@@ -45,6 +43,8 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.csv as pacsv
 import pyarrow.parquet as pq
 
 from spam import not_a_package
@@ -73,8 +73,9 @@ def load(raw: Path):
         for name in ("system", "name", "version", "deprecated", "description")
     }
     edges = pq.read_table(raw / "edges.parquet")
-    src = edges["src"].to_numpy().astype(np.uint32)
-    dst = edges["dst"].to_numpy().astype(np.uint32)
+    # int64 once: every index computation below runs in int64.
+    src = edges["src"].to_numpy().astype(np.int64)
+    dst = edges["dst"].to_numpy().astype(np.int64)
     return columns, src, dst
 
 
@@ -156,9 +157,9 @@ def exposure_bfs(n, src, dst, seeds, dependents):
 
 
 def resolve_seeds(columns, seeds_doc):
-    index = {}
-    for i, (system, name) in enumerate(zip(columns["system"], columns["name"])):
-        index[(system, name)] = i
+    seed_names = pa.array(sorted({seed["name"] for seed in seeds_doc["seeds"]}))
+    named = np.flatnonzero(pc.is_in(pa.array(columns["name"], pa.string()), value_set=seed_names).to_numpy(zero_copy_only=False))
+    index = {(columns["system"][i], columns["name"][i]): int(i) for i in named}
     found, missing = [], []
     for seed in seeds_doc["seeds"]:
         key = (seed["system"], seed["name"])
@@ -169,7 +170,7 @@ def resolve_seeds(columns, seeds_doc):
     return np.asarray(found, dtype=np.int64), missing
 
 
-def select(n, src, dst, distance, via, dependents):
+def select(distance, via, dependents):
     """Packages that are depended on, plus the exposure chains of those."""
     keep = dependents > 0
     keep |= distance == 0
@@ -184,66 +185,71 @@ def select(n, src, dst, distance, via, dependents):
     return keep
 
 
-def path_names(i, via, label):
-    chain = []
-    while i >= 0:
-        chain.append(label[i])
-        i = via[i]
-    return chain
+def write_csv_gz(path: Path, table: pa.Table) -> None:
+    with pa.CompressedOutputStream(str(path), "gzip") as stream:
+        pacsv.write_csv(table, stream)
+    log(f"wrote {path}")
+
+
+def labels(columns, rows: np.ndarray) -> np.ndarray:
+    """``npm:name`` or ``PyPI:name`` for each row index."""
+    return np.array([f"{SYSTEM_LABEL[columns['system'][i]]}:{columns['name'][i]}" for i in rows], dtype=object)
+
+
+def exposure_paths(distance, via, label_of) -> dict[int, str]:
+    """``package > dependency > ... > seed`` for every exposed row, built in
+    distance order so each path extends its dependency's path once."""
+    exposed = np.flatnonzero(distance != UNREACHED)
+    paths: dict[int, str] = {}
+    for i in exposed[np.argsort(distance[exposed], kind="stable")]:
+        parent = int(via[i])
+        paths[int(i)] = label_of[int(i)] if parent < 0 else f"{label_of[int(i)]} > {paths[parent]}"
+    return paths
 
 
 def write_dataset(out: Path, columns, distance, via, seed_of, dependents, drawn, reason):
-    n = len(distance)
-    label = [f"{SYSTEM_LABEL[s]}:{name}" for s, name in zip(columns["system"], columns["name"])]
-    with gzip.open(out / "packages.csv.gz", "wt", newline="", compresslevel=6) as handle:
-        writer = csv.writer(handle)
-        writer.writerow([
-            "id", "ecosystem", "name", "version", "deprecated", "exposure_distance",
-            "exposed_via", "nearest_crypto_seed", "path_to_seed", "direct_dependents",
-            "drawn", "description",
-        ])
-        for i in np.flatnonzero(reason == KEPT):
-            exposed = distance[i] != UNREACHED
-            writer.writerow([
-                i,
-                SYSTEM_LABEL[columns["system"][i]],
-                columns["name"][i],
-                columns["version"][i],
-                int(bool(columns["deprecated"][i])),
-                int(distance[i]) if exposed else "",
-                label[via[i]] if via[i] >= 0 else "",
-                label[seed_of[i]] if seed_of[i] >= 0 else "",
-                " > ".join(path_names(i, via, label)) if exposed else "",
-                int(dependents[i]),
-                int(drawn[i]),
-                columns["description"][i],
-            ])
-    log(f"wrote {out / 'packages.csv.gz'}")
+    rows = np.flatnonzero(reason == KEPT)
+    exposed = distance[rows] != UNREACHED
+    # Labels are needed only for rows on some exposure path.
+    on_path = np.flatnonzero(distance != UNREACHED)
+    label_of = dict(zip(on_path.tolist(), labels(columns, on_path)))
+    paths = exposure_paths(distance, via, label_of)
+
+    def label_column(target: np.ndarray) -> pa.Array:
+        return pa.array([label_of[int(t)] if t >= 0 else None for t in target], pa.string())
+
+    table = pa.table({
+        "id": rows,
+        "ecosystem": pa.array([SYSTEM_LABEL[s] for s in columns["system"][rows]], pa.string()),
+        "name": pa.array(columns["name"][rows], pa.string()),
+        "version": pa.array(columns["version"][rows], pa.string()),
+        "deprecated": columns["deprecated"][rows].astype(bool).astype(np.uint8),
+        "exposure_distance": pa.array(distance[rows], mask=~exposed),
+        "exposed_via": label_column(via[rows]),
+        "nearest_crypto_seed": label_column(seed_of[rows]),
+        "path_to_seed": pa.array([paths.get(int(i)) for i in rows], pa.string()),
+        "direct_dependents": dependents[rows],
+        "drawn": drawn[rows].astype(np.uint8),
+        "description": pa.array(columns["description"][rows], pa.string()),
+    })
+    write_csv_gz(out / "packages.csv.gz", table)
 
 
 def write_excluded(out: Path, columns, reason, spam_hub):
-    with gzip.open(out / "excluded.csv.gz", "wt", newline="", compresslevel=6) as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["id", "ecosystem", "name", "reason", "spam_hub"])
-        for i in np.flatnonzero((reason == SPAM_HUB) | (reason == DEPENDS_ON_SPAM)):
-            writer.writerow([
-                i,
-                SYSTEM_LABEL[columns["system"][i]],
-                columns["name"][i],
-                EXCLUDED_REASON[int(reason[i])],
-                columns["name"][spam_hub[i]] if spam_hub[i] >= 0 else "",
-            ])
-    log(f"wrote {out / 'excluded.csv.gz'}")
+    rows = np.flatnonzero((reason == SPAM_HUB) | (reason == DEPENDS_ON_SPAM))
+    hubs = spam_hub[rows]
+    table = pa.table({
+        "id": rows,
+        "ecosystem": pa.array([SYSTEM_LABEL[s] for s in columns["system"][rows]], pa.string()),
+        "name": pa.array(columns["name"][rows], pa.string()),
+        "reason": pa.array([EXCLUDED_REASON[int(r)] for r in reason[rows]], pa.string()),
+        "spam_hub": pa.array([columns["name"][h] if h >= 0 else None for h in hubs], pa.string()),
+    })
+    write_csv_gz(out / "excluded.csv.gz", table)
 
 
-def write_edges(out: Path, columns, src, dst):
-    with gzip.open(out / "dependencies.csv.gz", "wt", newline="", compresslevel=6) as handle:
-        writer = csv.writer(handle)
-        writer.writerow(["package_id", "depends_on_id"])
-        for chunk in range(0, src.size, 1_000_000):
-            rows = np.stack([src[chunk:chunk + 1_000_000], dst[chunk:chunk + 1_000_000]], axis=1)
-            writer.writerows(rows.tolist())
-    log(f"wrote {out / 'dependencies.csv.gz'}")
+def write_edges(out: Path, src, dst):
+    write_csv_gz(out / "dependencies.csv.gz", pa.table({"package_id": src, "depends_on_id": dst}))
 
 
 def write_layout_inputs(out: Path, columns, src, dst, distance, via, seed_of, dependents, keep):
@@ -292,7 +298,7 @@ def main() -> None:
     log(f"{n:,} rows, {src.size:,} dependency edges, snapshot {snapshot}")
 
     hubs_doc = json.loads((args.raw / "spam_hubs.json").read_text())
-    reason, spam_hub = exclusions(columns, src.astype(np.int64), dst.astype(np.int64), hubs_doc)
+    reason, spam_hub = exclusions(columns, src, dst, hubs_doc)
     kept = reason == KEPT
     edge_kept = kept[src] & kept[dst]
     excluded_counts = {
@@ -314,19 +320,18 @@ def main() -> None:
     if not kept[seeds].all():
         raise ValueError(f"a seed is left out as spam or not a package: {[columns['name'][i] for i in seeds[~kept[seeds]]]}")
 
-    distance, via, seed_of = exposure_bfs(n, src.astype(np.int64), dst.astype(np.int64), seeds, dependents)
-    keep = select(n, src, dst, distance, via, dependents)
+    distance, via, seed_of = exposure_bfs(n, src, dst, seeds, dependents)
+    keep = select(distance, via, dependents)
     drawn_nodes, drawn_edges = write_layout_inputs(
-        args.out, columns, src.astype(np.int64), dst.astype(np.int64),
-        distance, via, seed_of, dependents, keep,
+        args.out, columns, src, dst, distance, via, seed_of, dependents, keep,
     )
 
     # Whole-graph columns, for app_data.py's search index.
     full = args.out / "full"
     full.mkdir(parents=True, exist_ok=True)
     distance.tofile(full / "distance.u8")
-    via.astype(np.int64).tofile(full / "via.i64")
-    dependents.astype(np.int64).tofile(full / "dependents.i64")
+    via.tofile(full / "via.i64")
+    dependents.tofile(full / "dependents.i64")
     np.where(keep, np.cumsum(keep) - 1, -1).astype(np.int64).tofile(full / "drawn_index.i64")
     reason.tofile(full / "excluded.u8")
 
@@ -334,7 +339,7 @@ def main() -> None:
     dataset.mkdir(parents=True, exist_ok=True)
     write_dataset(dataset, columns, distance, via, seed_of, dependents, keep, reason)
     write_excluded(dataset, columns, reason, spam_hub)
-    write_edges(dataset, columns, src, dst)
+    write_edges(dataset, src, dst)
 
     systems = columns["system"]
     stats = {"snapshot": snapshot, "packages": int(kept.sum()), "dependency_edges": int(src.size),

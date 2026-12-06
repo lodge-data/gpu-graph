@@ -31,6 +31,13 @@ dependency paths and malware placeholders), 1,527 npm spam hubs and the
 256,150 packages that depend on them. `pipeline/spam.py` says how a hub is
 found.
 
+## Download the data
+
+The packages, dependencies, drawn graph, seeds and the list of packages left
+out as spam are in the
+[quantum-exposure-2026-11-30 release](https://github.com/lodge-data/gpu-graph/releases/tag/quantum-exposure-2026-11-30),
+under CC-BY 4.0. Its README describes every file and column.
+
 ## Rebuild it
 
 Needs [uv](https://docs.astral.sh/uv/), Node 22.6 or newer, `npm ci` in the

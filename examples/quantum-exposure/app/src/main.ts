@@ -15,7 +15,7 @@ import {
   type Meta,
 } from "./data.ts";
 import { flyTo, viewForBounds } from "./flight.ts";
-import { packagePath, packageTitle, parsePackagePath, SPAM_REASON, spamTitle } from "./search-format.ts";
+import { ecosystemLabel, packagePath, packageTitle, parsePackagePath, SPAM_REASON, spamTitle } from "./search-format.ts";
 import { loadSeeds, type Seed } from "./seeds.ts";
 
 const REPO = "https://github.com/lodge-data/gpu-graph";
@@ -54,10 +54,6 @@ function plural(count: number, one: string, many: string): string {
 function cssColor(bucket: number): string {
   const [r, g, b] = BUCKET_COLORS[bucket];
   return `rgb(${r} ${g} ${b})`;
-}
-
-function ecosystemLabel(ecosystem: Ecosystem): string {
-  return ecosystem === "npm" ? "npm" : "PyPI";
 }
 
 function registryUrl(ecosystem: Ecosystem, name: string): string {
@@ -160,25 +156,29 @@ async function startGraph(): Promise<void> {
   }
   const [source, homeBounds] = await Promise.all([loadGraphSource(phone ? 1 : 2.6), loadHome()]);
   home = homeBounds;
-  const homeView = viewForBounds(homeBounds, size(), obstruction(), 0.04);
+  const view = homeView(homeBounds);
   graph = new GpuGraph({
     container,
     source,
     maxNodes: phone ? 30_000 : 120_000,
     maxEdges: phone ? 30_000 : 160_000,
-    edgeLimitForZoom: edgePolicy(homeView.zoom),
+    edgeLimitForZoom: edgePolicy(view.zoom),
     onNodeClick: (node) => {
       if (node) void showNode(node.id, true);
     },
     onError: (error) => console.error(error),
   });
-  graph.setView(homeView);
+  graph.setView(view);
+}
+
+/** The home bounds framed in the part of the canvas the panel leaves free. */
+function homeView(bounds: ViewportBounds) {
+  return viewForBounds(bounds, size(), obstruction(), 0.04);
 }
 
 function goHome(): void {
   if (!graph || !home) return;
-  const view = viewForBounds(home, size(), obstruction(), 0.04);
-  flyTo(graph, view, { reducedMotion });
+  flyTo(graph, homeView(home), { reducedMotion });
 }
 
 // --- results ---------------------------------------------------------------
@@ -310,6 +310,16 @@ function actions(ecosystem: Ecosystem, name: string): HTMLElement {
   );
 }
 
+/** Fill the result panel and the tab title, and draw ``overlay`` on the map
+ *  (or clear it). */
+function showResult(parts: Array<Node | null>, title: string, overlay: GpuGraphOverlay | null): void {
+  result.replaceChildren(...parts.filter((part): part is Node => part !== null));
+  result.hidden = false;
+  panel.classList.add("has-result");
+  graph?.setOverlay(overlay);
+  document.title = title;
+}
+
 function showDetail(found: Detail, undrawn: Hit | null): void {
   const name = undrawn?.name ?? found.name;
   const ecosystem = undrawn?.ecosystem ?? found.ecosystem;
@@ -319,10 +329,10 @@ function showDetail(found: Detail, undrawn: Hit | null): void {
     node: step.node,
   }));
   if (undrawn) steps.unshift({ name: undrawn.name, node: null, note: "not drawn: nothing depends on it" });
-  const seedName = distance !== null && distance >= 0 ? steps[steps.length - 1].name : null;
+  const seedName = distance !== null ? steps[steps.length - 1].name : null;
   const exposed = distance !== null;
   const facts = undrawn
-    ? `${ecosystemLabel(ecosystem)}`
+    ? ecosystemLabel(ecosystem)
     : [
         ecosystemLabel(ecosystem),
         found.version,
@@ -331,7 +341,7 @@ function showDetail(found: Detail, undrawn: Hit | null): void {
       ]
         .filter(Boolean)
         .join(", ");
-  const parts: Array<Node | null> = [
+  const parts = [
     element("h2", { className: "result-name" }, name),
     element("p", { className: "facts" }, facts),
     !undrawn && found.description ? element("p", { className: "description" }, found.description) : null,
@@ -346,33 +356,29 @@ function showDetail(found: Detail, undrawn: Hit | null): void {
       : null,
     actions(ecosystem, name),
   ];
-  result.replaceChildren(...parts.filter((part): part is Node => part !== null));
-  result.hidden = false;
-  panel.classList.add("has-result");
-  const overlayPath = found.path;
-  graph?.setOverlay(overlayFor(overlayPath, undrawn ? (distance === null ? null : distance - 1) : found.distance));
-  frame(overlayPath);
-  document.title = packageTitle(name, distance);
+  const overlay = overlayFor(found.path, undrawn ? (distance === null ? null : distance - 1) : found.distance);
+  showResult(parts, packageTitle(name, distance), overlay);
+  frame(found.path);
 }
 
 function showMissing(name: string, ecosystem?: Ecosystem): void {
-  graph?.setOverlay(null);
   const where = ecosystem ? ecosystemLabel(ecosystem) : "npm or PyPI";
-  result.replaceChildren(
-    element("h2", { className: "result-name" }, name),
-    element(
-      "p",
-      { className: "verdict" },
-      meta?.subset
-        ? `No ${where} package with this name is in this smaller map, which holds the ` +
-            `${meta.subset.drawnNodes.toLocaleString("en-US")} most depended-on packages. ` +
-            `Search all ${meta.packages.toLocaleString("en-US")} at quantum.lodgelabs.ai.`
-        : `No ${where} package with this name is in the deps.dev snapshot of ${meta?.snapshot ?? "this map"}. Check the spelling, or search for its first letters.`,
-    ),
+  showResult(
+    [
+      element("h2", { className: "result-name" }, name),
+      element(
+        "p",
+        { className: "verdict" },
+        meta?.subset
+          ? `No ${where} package with this name is in this smaller map, which holds the ` +
+              `${meta.subset.drawnNodes.toLocaleString("en-US")} most depended-on packages. ` +
+              `Search all ${meta.packages.toLocaleString("en-US")} at quantum.lodgelabs.ai.`
+          : `No ${where} package with this name is in the deps.dev snapshot of ${meta?.snapshot ?? "this map"}. Check the spelling, or search for its first letters.`,
+      ),
+    ],
+    `${name}: not in the snapshot | Quantum exposure map`,
+    null,
   );
-  result.hidden = false;
-  panel.classList.add("has-result");
-  document.title = `${name}: not in the snapshot | Quantum exposure map`;
 }
 
 let showToken = 0;
@@ -380,7 +386,7 @@ let showToken = 0;
 async function showNode(node: number, push: boolean): Promise<void> {
   if (!meta) return;
   const token = ++showToken;
-  const found = await detail(node, meta.detailBlock);
+  const found = await detail(node);
   if (token !== showToken) return;
   showDetail(found, null);
   if (push) setPath(packagePath(found.ecosystem, found.name));
@@ -391,34 +397,34 @@ async function showHit(hit: Hit, push: boolean): Promise<void> {
   const token = ++showToken;
   if (push) setPath(packagePath(hit.ecosystem, hit.name));
   if (hit.spam) {
-    graph?.setOverlay(null);
-    result.replaceChildren(
-      element("h2", { className: "result-name" }, hit.name),
-      element("p", { className: "facts" }, `${ecosystemLabel(hit.ecosystem)}, left out of the map as likely spam`),
-      element("p", { className: "verdict" }, SPAM_REASON),
-      element("p", { className: "caveat" }, "The downloadable dataset lists every package left out and the hub it depends on."),
-      actions(hit.ecosystem, hit.name),
+    showResult(
+      [
+        element("h2", { className: "result-name" }, hit.name),
+        element("p", { className: "facts" }, `${ecosystemLabel(hit.ecosystem)}, left out of the map as likely spam`),
+        element("p", { className: "verdict" }, SPAM_REASON),
+        element("p", { className: "caveat" }, "The downloadable dataset lists every package left out and the hub it depends on."),
+        actions(hit.ecosystem, hit.name),
+      ],
+      spamTitle(hit.name),
+      null,
     );
-    result.hidden = false;
-    panel.classList.add("has-result");
-    document.title = spamTitle(hit.name);
     return;
   }
   if (hit.target === null) {
     // Neither drawn nor exposed: nothing on the map to point at.
-    graph?.setOverlay(null);
-    result.replaceChildren(
-      element("h2", { className: "result-name" }, hit.name),
-      element("p", { className: "facts" }, `${ecosystemLabel(hit.ecosystem)}, not drawn: nothing depends on it`),
-      verdict(hit.name, null, null, hit.ecosystem),
-      actions(hit.ecosystem, hit.name),
+    showResult(
+      [
+        element("h2", { className: "result-name" }, hit.name),
+        element("p", { className: "facts" }, `${ecosystemLabel(hit.ecosystem)}, not drawn: nothing depends on it`),
+        verdict(hit.name, null, null, hit.ecosystem),
+        actions(hit.ecosystem, hit.name),
+      ],
+      packageTitle(hit.name, null),
+      null,
     );
-    result.hidden = false;
-    panel.classList.add("has-result");
-    document.title = packageTitle(hit.name, null);
     return;
   }
-  const found = await detail(hit.target, meta.detailBlock);
+  const found = await detail(hit.target);
   if (token !== showToken) return;
   showDetail(found, hit.drawn ? null : hit);
 }
@@ -532,13 +538,15 @@ function route(): { ecosystem: Ecosystem; name: string } | null {
   return parsePackagePath(location.pathname);
 }
 
-async function openRoute(push: boolean): Promise<void> {
+/** Show the package the address names. ``hits`` is its lookup when the
+ *  caller already started one. */
+async function openRoute(push: boolean, hits?: Promise<Hit[]>): Promise<void> {
   const target = route();
   if (!target) return;
   input.value = target.name;
-  const hits = await lookup(target.name, target.ecosystem);
-  if (hits.length === 0) return showMissing(target.name, target.ecosystem);
-  await showHit(hits[0], push);
+  const found = await (hits ?? lookup(target.name, target.ecosystem));
+  if (found.length === 0) return showMissing(target.name, target.ecosystem);
+  await showHit(found[0], push);
 }
 
 window.addEventListener("popstate", () => {
@@ -575,18 +583,22 @@ async function start(): Promise<void> {
   if (star) star.href = REPO;
   if (lodge) lodge.href = LODGE_URL;
   renderLegend();
+  // The graph, the counts and a linked package's lookup need nothing from
+  // one another, so they load together.
+  const graphReady = startGraph().catch((error: unknown) => {
+    console.error(error);
+    status.textContent = "The map could not load. Search still works.";
+    status.hidden = false;
+  });
+  const target = route();
+  const hits = target ? lookup(target.name, target.ecosystem) : undefined;
   const [loadedMeta, loadedSeeds] = await Promise.all([loadMeta(), loadSeeds()]);
   meta = loadedMeta;
   seeds = loadedSeeds;
   renderSummary(meta);
-  try {
-    await startGraph();
-  } catch (error) {
-    console.error(error);
-    status.textContent = "The map could not load. Search still works.";
-    status.hidden = false;
-  }
-  if (route()) await openRoute(false);
+  // A package's path is drawn on the map, so it waits for the graph.
+  await graphReady;
+  if (target) await openRoute(false, hits);
   if (star) void showStars();
 }
 

@@ -29,7 +29,7 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def readme(stats: dict, seeds: dict) -> str:
+def readme(stats: dict, seeds: dict, map_url: str) -> str:
     npm = stats["by_ecosystem"]["npm"]
     pypi = stats["by_ecosystem"]["PyPI"]
     exposed = npm["exposed"] + pypi["exposed"]
@@ -68,6 +68,9 @@ replaced, this package's dependency tree is one of the places to look.
 
 Made by [Lodge](https://lodgelabs.ai?utm_source=dataset&utm_medium=readme&utm_campaign=quantum-graph)
 with [gpu-graph](https://github.com/lodge-data/gpu-graph).
+
+Download: [quantum-exposure-{stats['snapshot']} release](https://github.com/lodge-data/gpu-graph/releases/tag/quantum-exposure-{stats['snapshot']}).
+Explore it: [the quantum exposure map]({map_url}).
 
 ## Numbers
 
@@ -203,6 +206,7 @@ The pipeline that made it is MIT licensed:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--map-url", default="https://quantum.lodgelabs.ai", help="Where the viewer is served.")
     args = parser.parse_args()
     dataset = args.build / "dataset"
     stats = json.loads((args.build / "stats.json").read_text())
@@ -217,7 +221,7 @@ def main() -> None:
     shutil.copyfile(HERE / "seeds.json", dataset / "seeds.json")
     shutil.copyfile(args.build / "stats.json", dataset / "stats.json")
     shutil.copyfile(HERE.parent / "DATA_LICENSE.md", dataset / "LICENSE.md")
-    (dataset / "README.md").write_text(readme(stats, seeds))
+    (dataset / "README.md").write_text(readme(stats, seeds, args.map_url))
     sums = [
         f"{sha256(path)}  {path.name}"
         for path in sorted(dataset.iterdir())

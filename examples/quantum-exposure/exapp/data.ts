@@ -17,44 +17,11 @@ import {
   type ViewportBounds,
 } from "../../../../src/index.ts";
 import { GRAPH_CHUNKS, HOME, META, NODE_CHUNKS, SEED_FILE } from "./embedded/index.ts";
-import { matchName, type Ecosystem, type Hit } from "./search-format.ts";
+import { ecosystemOf, matchName, type Ecosystem, type Hit } from "./search-format.ts";
 
-export type { Ecosystem, Hit };
+import type { Detail, Meta, PathStep, SeedFile } from "./types.ts";
 
-export interface Meta {
-  snapshot: string;
-  packages: number;
-  dependencyEdges: number;
-  drawnNodes: number;
-  drawnEdges: number;
-  byEcosystem: Record<"npm" | "PyPI", { packages: number; exposed: number; drawn: number }>;
-  detailBlock: number;
-  leftOutAsSpam: number;
-  subset?: { drawnNodes: number };
-}
-
-export interface SeedFile {
-  seeds: Array<{ system: "NPM" | "PYPI"; name: string; primitives: string; reason: string }>;
-}
-
-export interface PathStep {
-  node: number;
-  name: string;
-  x: number;
-  y: number;
-}
-
-export interface Detail {
-  node: number;
-  name: string;
-  ecosystem: Ecosystem;
-  version: string;
-  distance: number | null;
-  dependents: number;
-  deprecated: boolean;
-  description: string;
-  path: PathStep[];
-}
+export type { Detail, Ecosystem, Hit, Meta, SeedFile };
 
 interface Row {
   node: number;
@@ -111,7 +78,7 @@ function parseRow(line: string): Row | null {
     node: Number(node),
     name,
     key: name.toLowerCase(),
-    ecosystem: eco === "n" ? "npm" : "pypi",
+    ecosystem: ecosystemOf(eco),
     version,
     distance: distance === "" ? null : Number(distance),
     dependents: Number(dependents),
@@ -205,7 +172,7 @@ export async function lookup(name: string, ecosystem?: Ecosystem): Promise<Hit[]
   return matchName(same, wanted, ecosystem);
 }
 
-export async function detail(node: number, _block: number): Promise<Detail> {
+export async function detail(node: number): Promise<Detail> {
   const [{ byNode }, drawn] = await Promise.all([table(), graph()]);
   const row = byNode.get(node);
   if (!row) throw new Error(`No details for node ${node}.`);

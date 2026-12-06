@@ -21,20 +21,18 @@ import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 import { parseArgs } from "node:util";
 import { gzipSync } from "node:zlib";
-import { decodeGraph, encodeGraph, type StaticGraph } from "../../../src/index.ts";
+import { decodeGraph, encodeGraph, type StaticGraph, type TilePyramidManifest } from "../../../src/index.ts";
+import type { Meta, RawDetail } from "../app/src/types.ts";
 
 const MAX_FILE_BYTES = 1024 * 1024;
 const MAX_TOTAL_BYTES = 10 * 1024 * 1024;
 const MAX_FILES = 500;
 // Base64 text per generated chunk file, well under the 1 MiB file cap.
 const CHUNK_CHARS = 900_000;
-const DETAIL_BLOCK = 1024;
 const DECK_VERSION = "9.4.0";
 
 const repo = join(import.meta.dirname, "..", "..", "..");
 const example = join(repo, "examples", "quantum-exposure");
-
-type DetailRow = [string, "n" | "p", string, number | null, number, boolean, string, Array<[number, string, number, number]>];
 
 interface NodeRow {
   node: number;
@@ -52,13 +50,13 @@ function fail(message: string): never {
   process.exit(2);
 }
 
-async function readDetails(siteDir: string, nodeCount: number): Promise<Map<number, NodeRow>> {
+async function readDetails(siteDir: string, nodeCount: number, detailBlock: number): Promise<Map<number, NodeRow>> {
   const rows = new Map<number, NodeRow>();
-  const blocks = Math.ceil(nodeCount / DETAIL_BLOCK);
+  const blocks = Math.ceil(nodeCount / detailBlock);
   for (let block = 0; block < blocks; block += 1) {
-    const raw = JSON.parse(await readFile(join(siteDir, "data", "details", `${block}.json`), "utf8")) as DetailRow[];
+    const raw = JSON.parse(await readFile(join(siteDir, "data", "details", `${block}.json`), "utf8")) as RawDetail[];
     raw.forEach(([name, eco, version, distance, dependents, deprecated, , path], offset) => {
-      const node = block * DETAIL_BLOCK + offset;
+      const node = block * detailBlock + offset;
       rows.set(node, {
         node,
         name,
@@ -155,16 +153,18 @@ function chunks(bytes: Uint8Array): string[] {
   return out;
 }
 
+const OFFLINE_ONLY = new Set(["node.ts", join("tiled", "write.ts")]);
+
 async function libraryFiles(): Promise<string[]> {
   const out: string[] = [];
   const walk = async (dir: string) => {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const path = join(dir, entry.name);
-      // The force layout runs offline and needs d3-force-3d. The viewer
-      // never imports it.
+      // The force layout runs offline and needs d3-force-3d, and the
+      // Node-only entry writes files. The viewer imports neither.
       if (entry.isDirectory()) {
         if (relative(join(repo, "src"), path) !== "layout") await walk(path);
-      } else if (entry.name.endsWith(".ts")) {
+      } else if (entry.name.endsWith(".ts") && !OFFLINE_ONLY.has(relative(join(repo, "src"), path))) {
         out.push(relative(repo, path));
       }
     }
@@ -204,15 +204,16 @@ async function main(): Promise<void> {
   const edgeLimit = Number(values.edges);
   if (!(nodeLimit > 0) || !(edgeLimit >= 0)) fail("--nodes and --edges must be positive numbers");
 
+  const meta = JSON.parse(await readFile(join(siteDir, "data", "meta.json"), "utf8")) as Meta;
   const graph = decodeGraph(new Uint8Array(await readFile(join(buildDir, "quantum-exposure.ggraph"))));
-  const details = await readDetails(siteDir, graph.nodeCount);
+  const details = await readDetails(siteDir, graph.nodeCount, meta.detailBlock);
   const nodes = selectNodes(graph, details, nodeLimit);
   const graphChunks = chunks(subsetGraph(graph, nodes, edgeLimit));
   const nodeChunks = chunks(new TextEncoder().encode(nodeTable(nodes, details)));
 
-  const meta = JSON.parse(await readFile(join(siteDir, "data", "meta.json"), "utf8"));
   const seeds = JSON.parse(await readFile(join(siteDir, "data", "seeds.json"), "utf8"));
-  const home = JSON.parse(await readFile(join(siteDir, "data", "tiles", "home.json"), "utf8"));
+  const manifest = JSON.parse(await readFile(join(siteDir, "data", "tiles", "manifest.json"), "utf8")) as TilePyramidManifest;
+  const home = manifest.home ?? manifest.extent;
 
   const files = new Map<string, string>();
   const embedded = "src/examples/quantum-exposure/app/src/embedded";
@@ -242,7 +243,7 @@ async function main(): Promise<void> {
 
   for (const path of await libraryFiles()) files.set(`src/${path}`, await readFile(join(repo, path), "utf8"));
   files.set("src/examples/quantum-exposure/pipeline/exposure.ts", await readFile(join(example, "pipeline", "exposure.ts"), "utf8"));
-  for (const name of ["main.ts", "flight.ts", "seeds.ts", "search-format.ts", "style.css"]) {
+  for (const name of ["main.ts", "flight.ts", "seeds.ts", "search-format.ts", "types.ts", "style.css"]) {
     files.set(`src/examples/quantum-exposure/app/src/${name}`, await readFile(join(example, "app", "src", name), "utf8"));
   }
   files.set("src/examples/quantum-exposure/app/src/data.ts", await readFile(join(example, "exapp", "data.ts"), "utf8"));

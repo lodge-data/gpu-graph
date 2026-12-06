@@ -9,49 +9,11 @@ import {
   type TilePyramidManifest,
   type ViewportBounds,
 } from "../../../../src/index.ts";
-import { matchName, parseLine, parseShard, shardOf, type Ecosystem, type Hit } from "./search-format.ts";
+import { ecosystemOf, matchName, parseLine, parseShard, shardOf, type Ecosystem, type Hit } from "./search-format.ts";
 
-export type { Ecosystem, Hit };
+import type { Detail, Meta, RawDetail, SeedFile } from "./types.ts";
 
-export interface Meta {
-  snapshot: string;
-  packages: number;
-  dependencyEdges: number;
-  drawnNodes: number;
-  drawnEdges: number;
-  byEcosystem: Record<"npm" | "PyPI", { packages: number; exposed: number; drawn: number }>;
-  detailBlock: number;
-  leftOutAsSpam: number;
-  /** Set when this build carries only part of the drawn graph, as the Lodge
-   *  app does. */
-  subset?: { drawnNodes: number };
-}
-
-/** seeds.json: the crypto libraries the exposure is measured from. */
-export interface SeedFile {
-  seeds: Array<{ system: "NPM" | "PYPI"; name: string; primitives: string; reason: string }>;
-}
-
-export interface PathStep {
-  node: number;
-  name: string;
-  x: number;
-  y: number;
-}
-
-export interface Detail {
-  node: number;
-  name: string;
-  ecosystem: Ecosystem;
-  version: string;
-  distance: number | null;
-  dependents: number;
-  deprecated: boolean;
-  description: string;
-  /** From the package to its nearest seed, inclusive. Just the package when
-   *  it is not exposed. */
-  path: PathStep[];
-}
+export type { Detail, Ecosystem, Hit, Meta, SeedFile };
 
 const DATA = "/data";
 
@@ -61,18 +23,33 @@ async function getJson<T>(url: string): Promise<T> {
   return (await response.json()) as T;
 }
 
-async function gunzip(response: Response): Promise<ArrayBuffer> {
-  if (!response.body) throw new Error("Empty tile response.");
-  const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
-  return new Response(stream).arrayBuffer();
+/** One promise per key, dropped again if it fails so a retry can refetch. */
+function memo<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): Promise<V> {
+  let value = cache.get(key);
+  if (!value) {
+    value = load();
+    cache.set(key, value);
+    value.catch(() => cache.delete(key));
+  }
+  return value;
 }
+
+const metaCache = new Map<"meta", Promise<Meta>>();
 
 export function loadMeta(): Promise<Meta> {
-  return getJson<Meta>(`${DATA}/meta.json`);
+  return memo(metaCache, "meta", () => getJson<Meta>(`${DATA}/meta.json`));
 }
 
-export function loadHome(): Promise<ViewportBounds> {
-  return getJson<ViewportBounds>(`${DATA}/tiles/home.json`);
+const manifestCache = new Map<"manifest", Promise<TilePyramidManifest>>();
+
+function loadManifest(): Promise<TilePyramidManifest> {
+  return memo(manifestCache, "manifest", () => getJson<TilePyramidManifest>(`${DATA}/tiles/manifest.json`));
+}
+
+/** The box the viewer opens on, from the tile manifest. */
+export async function loadHome(): Promise<ViewportBounds> {
+  const manifest = await loadManifest();
+  return manifest.home ?? manifest.extent;
 }
 
 export function loadSeedFile(): Promise<SeedFile> {
@@ -80,16 +57,16 @@ export function loadSeedFile(): Promise<SeedFile> {
 }
 
 /** The graph, streamed from the static tile pyramid. ``detail`` trades
- *  bytes for density: tiles per screen side. */
+ *  bytes for density: tiles per screen side. The tiles are gzipped files
+ *  (the manifest says so), which the tile source inflates itself. */
 export async function loadGraphSource(detail: number): Promise<GraphWindowSource> {
-  const manifest = await getJson<TilePyramidManifest>(`${DATA}/tiles/manifest.json`);
   return createTiledWindowSource({
-    manifest,
+    manifest: await loadManifest(),
     detail,
     loadTile: async (path, signal) => {
-      const response = await fetch(`${DATA}/tiles/${path}.gz`, { signal });
+      const response = await fetch(`${DATA}/tiles/${path}`, { signal });
       if (!response.ok) throw new Error(`Tile ${path}: HTTP ${response.status}`);
-      return gunzip(response);
+      return response.arrayBuffer();
     },
   });
 }
@@ -110,21 +87,17 @@ interface SearchIndex {
 const MAX_SCAN_SHARDS = 3;
 const TOP_PREFIX_LENGTH = 3;
 
-let indexPromise: Promise<SearchIndex> | null = null;
+const indexCache = new Map<"index", Promise<SearchIndex>>();
 const shardCache = new Map<number, Promise<Hit[]>>();
 const topCache = new Map<string, Promise<Record<string, string[]>>>();
 
 function loadIndex(): Promise<SearchIndex> {
-  if (!indexPromise) {
-    indexPromise = getJson<{ starts: string[]; topFiles: string[] }>(`${DATA}/search/index.json`).then((raw) => ({
+  return memo(indexCache, "index", () =>
+    getJson<{ starts: string[]; topFiles: string[] }>(`${DATA}/search/index.json`).then((raw) => ({
       starts: raw.starts,
       topFiles: new Set(raw.topFiles),
-    }));
-    indexPromise.catch(() => {
-      indexPromise = null;
-    });
-  }
-  return indexPromise;
+    })),
+  );
 }
 
 /** Warm the index so the first keystroke does not wait for it. */
@@ -137,28 +110,15 @@ function hex(text: string): string {
 }
 
 function loadShard(shard: number): Promise<Hit[]> {
-  let hits = shardCache.get(shard);
-  if (!hits) {
-    hits = fetch(`${DATA}/search/s/${shard}.txt`)
-      .then((response) => {
-        if (!response.ok) throw new Error(`Search shard ${shard}: HTTP ${response.status}`);
-        return response.text();
-      })
-      .then(parseShard);
-    shardCache.set(shard, hits);
-    hits.catch(() => shardCache.delete(shard));
-  }
-  return hits;
+  return memo(shardCache, shard, async () => {
+    const response = await fetch(`${DATA}/search/s/${shard}.txt`);
+    if (!response.ok) throw new Error(`Search shard ${shard}: HTTP ${response.status}`);
+    return parseShard(await response.text());
+  });
 }
 
 function loadTops(fileKey: string): Promise<Record<string, string[]>> {
-  let tops = topCache.get(fileKey);
-  if (!tops) {
-    tops = getJson<Record<string, string[]>>(`${DATA}/search/top/${hex(fileKey)}.json`);
-    topCache.set(fileKey, tops);
-    tops.catch(() => topCache.delete(fileKey));
-  }
-  return tops;
+  return memo(topCache, fileKey, () => getJson<Record<string, string[]>>(`${DATA}/search/top/${hex(fileKey)}.json`));
 }
 
 const byDependents = (a: Hit, b: Hit) => b.dependents - a.dependents || a.name.localeCompare(b.name);
@@ -198,25 +158,19 @@ export async function lookup(name: string, ecosystem?: Ecosystem): Promise<Hit[]
 
 // --- details --------------------------------------------------------------
 
-type RawDetail = [string, "n" | "p", string, number | null, number, boolean, string, Array<[number, string, number, number]>];
-
 const blockCache = new Map<number, Promise<RawDetail[]>>();
 
-export async function detail(node: number, block: number): Promise<Detail> {
+export async function detail(node: number): Promise<Detail> {
+  const block = (await loadMeta()).detailBlock;
   const key = Math.floor(node / block);
-  let rows = blockCache.get(key);
-  if (!rows) {
-    rows = getJson<RawDetail[]>(`${DATA}/details/${key}.json`);
-    blockCache.set(key, rows);
-    rows.catch(() => blockCache.delete(key));
-  }
-  const row = (await rows)[node - key * block];
+  const rows = await memo(blockCache, key, () => getJson<RawDetail[]>(`${DATA}/details/${key}.json`));
+  const row = rows[node - key * block];
   if (!row) throw new Error(`No details for node ${node}.`);
   const [name, eco, version, distance, dependents, deprecated, description, path] = row;
   return {
     node,
     name,
-    ecosystem: eco === "n" ? "npm" : "pypi",
+    ecosystem: ecosystemOf(eco),
     version,
     distance,
     dependents,

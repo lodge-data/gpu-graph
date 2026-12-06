@@ -32,7 +32,15 @@ function siteData(): Plugin {
     },
     configureServer(server) {
       server.middlewares.use("/data", (request, response, next) => {
-        const path = decodeURIComponent((request.url ?? "/").split("?")[0]);
+        let path: string;
+        try {
+          path = decodeURIComponent((request.url ?? "/").split("?")[0]);
+        } catch {
+          // A malformed percent escape names no file.
+          response.statusCode = 400;
+          response.end();
+          return;
+        }
         const file = resolve(siteDir, "data", `.${path}`);
         if (!file.startsWith(resolve(siteDir, "data") + sep)) {
           response.statusCode = 403;
@@ -57,20 +65,18 @@ function siteData(): Plugin {
   };
 }
 
+const localServer = {
+  host: "127.0.0.1",
+  port: Number(process.env.QUANTUM_APP_PORT ?? 21180),
+  strictPort: true,
+};
+
 export default defineConfig({
   root: here,
   appType: "spa",
   plugins: [siteData()],
-  server: {
-    host: "127.0.0.1",
-    port: Number(process.env.QUANTUM_APP_PORT ?? 21180),
-    strictPort: true,
-  },
-  preview: {
-    host: "127.0.0.1",
-    port: Number(process.env.QUANTUM_APP_PORT ?? 21180),
-    strictPort: true,
-  },
+  server: localServer,
+  preview: localServer,
   build: {
     outDir: siteDir,
     emptyOutDir: false,
