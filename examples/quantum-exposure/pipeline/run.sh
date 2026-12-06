@@ -14,6 +14,7 @@ data="${1:-$here/../data}"
 
 cd "$here"
 uv run -q extract.py --project "$GCP_PROJECT" --out "$data/raw"
+uv run -q spam.py --raw "$data/raw"
 uv run -q build.py --raw "$data/raw" --out "$data/build"
 node --experimental-strip-types --no-warnings --max-old-space-size=10000 layout.ts "$data/build"
 uv run -q bundle.py --build "$data/build"

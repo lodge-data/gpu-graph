@@ -8,7 +8,17 @@
  * the same deployment, through the ASSETS binding: no network calls.
  */
 
-import { matchName, packagePath, packageTitle, parsePackagePath, parseShard, shardOf, type Hit } from "../src/search-format.ts";
+import {
+  matchName,
+  packagePath,
+  packageTitle,
+  parsePackagePath,
+  parseShard,
+  SPAM_REASON,
+  shardOf,
+  spamTitle,
+  type Hit,
+} from "../src/search-format.ts";
 
 interface Env {
   ASSETS: { fetch(input: Request | string): Promise<Response> };
@@ -22,7 +32,7 @@ interface Preview {
 
 const SITE_TITLE = "Quantum exposure map of npm and PyPI | Lodge";
 const SITE_DESCRIPTION =
-  "937,392 npm and PyPI packages, colored by dependency hops to an RSA or elliptic-curve library. Search any package.";
+  "915,530 npm and PyPI packages, colored by dependency hops to an RSA or elliptic-curve library. Search any package.";
 
 let startsPromise: Promise<string[]> | null = null;
 
@@ -59,6 +69,9 @@ function hops(count: number): string {
 function packagePreview(hit: Hit, origin: string): Preview {
   const registry = hit.ecosystem === "npm" ? "npm" : "PyPI";
   const url = new URL(packagePath(hit.ecosystem, hit.name), origin).toString();
+  if (hit.spam) {
+    return { title: spamTitle(hit.name), description: SPAM_REASON, url };
+  }
   if (hit.distance === 0) {
     return {
       title: packageTitle(hit.name, 0),

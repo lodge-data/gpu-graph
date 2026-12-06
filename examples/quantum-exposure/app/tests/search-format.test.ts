@@ -10,25 +10,31 @@ import {
 
 describe("parseLine", () => {
   it("reads an exposed, drawn package", () => {
-    expect(parseLine("ethers\tn\t1\t1\t42\t16164")).toEqual({
+    expect(parseLine("ethers\tn\t1\t1\t42\t16164\t")).toEqual({
       name: "ethers",
       ecosystem: "npm",
       distance: 1,
       drawn: true,
       target: 42,
       dependents: 16164,
+      spam: false,
     });
   });
 
   it("reads an unexposed package that is not drawn", () => {
-    expect(parseLine("leaf\tp\t\t0\t\t0")).toEqual({
+    expect(parseLine("leaf\tp\t\t0\t\t0\t")).toEqual({
       name: "leaf",
       ecosystem: "pypi",
       distance: null,
       drawn: false,
       target: null,
       dependents: 0,
+      spam: false,
     });
+  });
+
+  it("reads a package left out as spam", () => {
+    expect(parseLine("teanager\tn\t\t0\t\t0\ts")).toMatchObject({ name: "teanager", spam: true, target: null });
   });
 
   it("skips blank and malformed lines", () => {

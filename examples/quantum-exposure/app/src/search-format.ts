@@ -5,7 +5,7 @@
  * search/index.json holds the first lowercased name of each shard. A shard
  * line is
  *
- *   name  ecosystem(n|p)  distance(or empty)  drawn(1|0)  target  dependents
+ *   name  ecosystem(n|p)  distance(or empty)  drawn(1|0)  target  dependents  spam(s|empty)
  */
 
 export type Ecosystem = "npm" | "pypi";
@@ -18,10 +18,12 @@ export interface Hit {
   drawn: boolean;
   target: number | null;
   dependents: number;
+  /** Left out of the map as an npm spam hub or a dependent of one. */
+  spam: boolean;
 }
 
 export function parseLine(line: string): Hit | null {
-  const [name, eco, distance, drawn, target, dependents] = line.split("\t");
+  const [name, eco, distance, drawn, target, dependents, spam] = line.split("\t");
   if (!name || (eco !== "n" && eco !== "p")) return null;
   return {
     name,
@@ -30,6 +32,7 @@ export function parseLine(line: string): Hit | null {
     drawn: drawn === "1",
     target: target === "" ? null : Number(target),
     dependents: Number(dependents),
+    spam: spam === "s",
   };
 }
 
@@ -90,3 +93,13 @@ export function packageTitle(name: string, distance: number | null): string {
         : `${name}: ${distance} dependency ${distance === 1 ? "hop" : "hops"} from quantum-breakable crypto`;
   return `${claim} | Quantum exposure map`;
 }
+
+/** The title of a package left out as spam. */
+export function spamTitle(name: string): string {
+  return `${name}: left out as likely npm spam | Quantum exposure map`;
+}
+
+/** Why spam is left out, in the panel and in link previews. */
+export const SPAM_REASON =
+  "Thousands of npm packages are published to farm rewards, and each depends on the same few hub packages so the hubs " +
+  "look widely used. This package is one of those hubs or depends on one, so the map leaves it out.";

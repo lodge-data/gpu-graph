@@ -21,6 +21,7 @@ export interface Meta {
   drawnEdges: number;
   byEcosystem: Record<"npm" | "PyPI", { packages: number; exposed: number; drawn: number }>;
   detailBlock: number;
+  leftOutAsSpam: number;
   /** Set when this build carries only part of the drawn graph, as the Lodge
    *  app does. */
   subset?: { drawnNodes: number };

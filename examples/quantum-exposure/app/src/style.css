@@ -82,7 +82,7 @@ code {
   padding: 22px 22px 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: color-mix(in srgb, var(--ink) 88%, transparent);
+  background: color-mix(in srgb, var(--ink) 96%, transparent);
   border: 1px solid var(--ink-line);
   border-radius: 14px;
   backdrop-filter: blur(14px);

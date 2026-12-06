@@ -15,7 +15,7 @@ import {
   type Meta,
 } from "./data.ts";
 import { flyTo, viewForBounds } from "./flight.ts";
-import { packagePath, packageTitle, parsePackagePath } from "./search-format.ts";
+import { packagePath, packageTitle, parsePackagePath, SPAM_REASON, spamTitle } from "./search-format.ts";
 import { loadSeeds, type Seed } from "./seeds.ts";
 
 const REPO = "https://github.com/lodge-data/gpu-graph";
@@ -122,7 +122,8 @@ function renderSummary(data: Meta): void {
     (data.subset
       ? `This smaller map draws the ${data.subset.drawnNodes.toLocaleString("en-US")} most depended-on packages and the paths ` +
         `from them. The full map of all ${data.drawnNodes.toLocaleString("en-US")} is at quantum.lodgelabs.ai.`
-      : `The map draws the ${data.drawnNodes.toLocaleString("en-US")} packages that something depends on.`);
+      : `The map draws the ${data.drawnNodes.toLocaleString("en-US")} packages that something depends on.`) +
+    ` It leaves out ${data.leftOutAsSpam.toLocaleString("en-US")} npm packages that belong to spam rings.`;
   $("#snapshot").textContent = data.snapshot;
 }
 
@@ -389,6 +390,20 @@ async function showHit(hit: Hit, push: boolean): Promise<void> {
   if (!meta) return;
   const token = ++showToken;
   if (push) setPath(packagePath(hit.ecosystem, hit.name));
+  if (hit.spam) {
+    graph?.setOverlay(null);
+    result.replaceChildren(
+      element("h2", { className: "result-name" }, hit.name),
+      element("p", { className: "facts" }, `${ecosystemLabel(hit.ecosystem)}, left out of the map as likely spam`),
+      element("p", { className: "verdict" }, SPAM_REASON),
+      element("p", { className: "caveat" }, "The downloadable dataset lists every package left out and the hub it depends on."),
+      actions(hit.ecosystem, hit.name),
+    );
+    result.hidden = false;
+    panel.classList.add("has-result");
+    document.title = spamTitle(hit.name);
+    return;
+  }
   if (hit.target === null) {
     // Neither drawn nor exposed: nothing on the map to point at.
     graph?.setOverlay(null);
@@ -417,8 +432,13 @@ let suggestToken = 0;
 function renderSuggestions(): void {
   list.replaceChildren(
     ...suggestions.map((hit, index) => {
-      const hops =
-        hit.distance === null ? "no path" : hit.distance === 0 ? "crypto library" : plural(hit.distance, "hop", "hops");
+      const hops = hit.spam
+        ? "left out as spam"
+        : hit.distance === null
+          ? "no path"
+          : hit.distance === 0
+            ? "crypto library"
+            : plural(hit.distance, "hop", "hops");
       const item = element(
         "li",
         { id: `suggestion-${index}`, className: index === active ? "active" : "" },

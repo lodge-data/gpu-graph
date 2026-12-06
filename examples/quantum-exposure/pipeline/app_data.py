@@ -28,11 +28,13 @@ positions, and writes, under --out/data:
 Search covers all packages in the snapshot, not only the drawn ones, so any
 npm or PyPI name gets an answer. A shard line is
 
-  name  ecosystem(n|p)  distance(or empty)  drawn  target  dependents
+  name  ecosystem(n|p)  distance(or empty)  drawn  target  dependents  spam(s|empty)
 
 where ``target`` is the drawn node to show: the package itself when drawn,
 otherwise the dependency its exposure path runs through, which is always
-drawn because it has a dependent.
+drawn because it has a dependent. ``spam`` is s for a package build.py left
+out as an npm spam hub or a dependent of one. Rows that are not packages
+(bundled-dependency paths, malware placeholders) are not searchable.
 """
 
 from __future__ import annotations
@@ -48,6 +50,9 @@ import numpy as np
 import pyarrow.parquet as pq
 
 UNREACHED = 255
+# build.py's reason codes in full/excluded.u8.
+NOT_A_PACKAGE = 1
+SPAM = (2, 3)
 SHARD_TARGET_BYTES = 128 * 1024
 DETAIL_BLOCK = 1024
 TOP_SUGGESTIONS = 8
@@ -147,7 +152,8 @@ def main() -> None:
     via = np.fromfile(full / "via.i64", dtype=np.int64)
     dependents = np.fromfile(full / "dependents.i64", dtype=np.int64)
     drawn_index = np.fromfile(full / "drawn_index.i64", dtype=np.int64)
-    for name, column in (("distance", distance), ("via", via), ("dependents", dependents), ("drawn_index", drawn_index)):
+    excluded = np.fromfile(full / "excluded.u8", dtype=np.uint8)
+    for name, column in (("distance", distance), ("via", via), ("dependents", dependents), ("drawn_index", drawn_index), ("excluded", excluded)):
         if column.size != n:
             raise ValueError(f"{name} has {column.size} values for {n} packages; rerun build.py")
     package_ids = np.fromfile(args.build / "layout-input" / "package_ids.u32", dtype=np.uint32).astype(np.int64)
@@ -164,19 +170,22 @@ def main() -> None:
     target = np.where(drawn_index >= 0, drawn_index, np.where(via >= 0, drawn_index[np.maximum(via, 0)], -1))
     if np.any(exposed & (target < 0)):
         raise ValueError("an exposed package has no drawn node to show")
-    lines = np.empty(n, dtype=object)
-    for i in range(n):
+    spam = np.isin(excluded, SPAM)
+    searchable = np.flatnonzero(excluded != NOT_A_PACKAGE)
+    lines = np.empty(searchable.size, dtype=object)
+    for row, i in enumerate(searchable):
         name = names[i]
         if "\t" in name or "\n" in name:
             raise ValueError(f"package name with a tab or newline: {name!r}")
-        lines[i] = (
+        lines[row] = (
             f"{name}\t{eco[i]}\t{int(distance[i]) if exposed[i] else ''}\t"
-            f"{1 if drawn_index[i] >= 0 else 0}\t{target[i] if target[i] >= 0 else ''}\t{dependents[i]}\n"
+            f"{1 if drawn_index[i] >= 0 else 0}\t{target[i] if target[i] >= 0 else ''}\t{dependents[i]}\t"
+            f"{'s' if spam[i] else ''}\n"
         )
-    keys = np.array([name.lower() for name in names], dtype=object)
+    keys = np.array([names[i].lower() for i in searchable], dtype=object)
     order = np.argsort(keys, kind="stable")
-    log("sharding")
-    write_search(data, keys[order], lines[order], dependents[order])
+    log(f"sharding {searchable.size:,} searchable packages")
+    write_search(data, keys[order], lines[order], dependents[searchable][order])
 
     # --- details of drawn packages
     log("details")
@@ -220,6 +229,7 @@ def main() -> None:
         "drawnNodes": stats["drawn_nodes"],
         "drawnEdges": stats["drawn_edges"],
         "byEcosystem": {eco: {k: v[k] for k in ("packages", "exposed", "drawn")} for eco, v in stats["by_ecosystem"].items()},
+        "leftOutAsSpam": stats["left_out"]["spam_hubs"] + stats["left_out"]["depends_on_spam_hub"],
         "detailBlock": DETAIL_BLOCK,
     }
     (data / "meta.json").write_text(json.dumps(meta, indent=1))

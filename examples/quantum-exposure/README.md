@@ -17,14 +17,19 @@ the crypto library it depends on.
 
 | | npm | PyPI |
 | --- | --- | --- |
-| Packages | 13,747,857 | 918,880 |
-| Exposed | 317,718 | 74,748 |
-| Drawn | 820,088 | 117,304 |
+| Packages | 4,247,861 | 918,880 |
+| Exposed | 222,899 | 74,748 |
+| Drawn | 798,226 | 117,304 |
 
-The drawn graph has 937,392 packages and 3,808,912 dependency edges: every
+The drawn graph has 915,530 packages and 3,137,208 dependency edges: every
 package that at least one other package depends on, plus the exposure path of
-each. Its layout took 92 to 100 seconds and 2.2 GB in one Node process on an
-Apple M5. The `.ggraph` file is 77 MB.
+each. Its layout took 110 seconds in one Node process on an Apple M5. The
+`.ggraph` file is 71 MB.
+
+The counts leave out 9,242,319 npm rows that are not packages (bundled-
+dependency paths and malware placeholders), 1,527 npm spam hubs and the
+256,150 packages that depend on them. `pipeline/spam.py` says how a hub is
+found.
 
 ## Rebuild it
 
@@ -39,7 +44,8 @@ GCP_PROJECT=my-project ./pipeline/run.sh
 | Step | |
 | --- | --- |
 | `pipeline/extract.py` | Runs `pipeline/sql/*.sql` against `bigquery-public-data.deps_dev_v1` in a scratch dataset of your project (tables expire in 7 days) and downloads nodes and edges as Parquet. About 38 GB scanned, inside BigQuery's free monthly query allowance. |
-| `pipeline/build.py` | Breadth-first exposure distances from the seeds in `pipeline/seeds.json`, the drawn subset, and the CSV dataset. |
+| `pipeline/spam.py` | Finds the npm spam hubs: packages that thousands of throwaway packages depend on but almost nobody downloads, judged with the public npm downloads API. Writes `spam_hubs.json` with the evidence for each. |
+| `pipeline/build.py` | Leaves out the spam hubs, their dependents and the rows that are not packages, then breadth-first exposure distances from the seeds in `pipeline/seeds.json`, the drawn subset, and the CSV dataset. |
 | `pipeline/layout.ts` | gpu-graph's multilevel layout, ranks (seeds first, then most depended on), colors by exposure, writes `quantum-exposure.ggraph`. |
 | `pipeline/bundle.py` | The downloadable dataset: README with the real counts, license, checksums. |
 | `pipeline/tiles.ts` | The viewer's tile pyramid (`site/data/tiles/`): about 1,200 gzipped tiles of at most 2,048 nodes, read by gpu-graph's tiled window source, so a phone loads under 1 MB to draw the map. |

@@ -29,6 +29,7 @@ export interface Meta {
   drawnEdges: number;
   byEcosystem: Record<"npm" | "PyPI", { packages: number; exposed: number; drawn: number }>;
   detailBlock: number;
+  leftOutAsSpam: number;
   subset?: { drawnNodes: number };
 }
 
@@ -140,6 +141,7 @@ function toHit(row: Row): Hit {
     drawn: true,
     target: row.node,
     dependents: row.dependents,
+    spam: false,
   };
 }
 
