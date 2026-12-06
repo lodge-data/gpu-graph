@@ -1,10 +1,6 @@
 import { COORDINATE_SYSTEM } from "@deck.gl/core";
 import { LineLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
-import {
-  LABEL_FONT_FAMILY,
-  LABEL_LINE_HEIGHT,
-  type LabelRank,
-} from "./labels.ts";
+import { LABEL_TEXT_PROPS, type LabelRank } from "./labels.ts";
 import { createBinaryEdgeArrowLayer } from "./edgeArrows.ts";
 import {
   colorToBuffer,
@@ -226,20 +222,7 @@ export function createLabelLayer(labels: GraphLabelDatum[]) {
     getColor: (label) => label.color,
     getPixelOffset: (label) => label.offset,
     getSize: LABEL_FONT_SIZE,
-    fontFamily: LABEL_FONT_FAMILY,
-    lineHeight: LABEL_LINE_HEIGHT,
-    sizeUnits: "pixels",
-    characterSet: "auto",
-    fontSettings: {
-      sdf: true,
-      fontSize: 64,
-      buffer: 8,
-      radius: 12,
-      cutoff: 0.25,
-    },
-    getTextAnchor: "middle",
-    getAlignmentBaseline: "top",
-    billboard: false,
+    ...LABEL_TEXT_PROPS,
     pickable: false,
   });
 }

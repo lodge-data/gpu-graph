@@ -1,6 +1,6 @@
 {
   "name": "@lodge-labs/gpu-graph",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "WebGL graph visualization for million-node networks in the browser: typed-array rendering, viewport streaming by importance rank, and a precomputed multilevel force layout. Built on deck.gl.",
   "keywords": [
     "graph",
@@ -45,10 +45,15 @@
       "types": "./dist/src/layout/index.d.ts",
       "import": "./dist/src/layout/index.js"
     },
+    "./node": {
+      "types": "./dist/src/node.d.ts",
+      "import": "./dist/src/node.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
-    "gpu-graph-layout": "dist/bin/gpu-graph-layout.js"
+    "gpu-graph-layout": "dist/bin/gpu-graph-layout.js",
+    "gpu-graph-tiles": "dist/bin/gpu-graph-tiles.js"
   },
   "files": [
     "dist",

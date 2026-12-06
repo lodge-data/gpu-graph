@@ -32,7 +32,6 @@ import { DEFAULT_LABEL_COLOR } from "./colors.ts";
 import { createGraphDeck } from "./deck.ts";
 import { ARROW_BASE_EDGE_LIMIT, edgeArrowWorldLength } from "./edgeArrows.ts";
 import { NODE_PICKING_RADIUS_PX } from "./lasso.ts";
-import { shouldFitView, type FitViewRecord } from "./fit.ts";
 import {
   declutterLabels,
   labelBoxSize,
@@ -55,6 +54,7 @@ import {
   nodeLabelAnchor,
   type GraphLabelDatum,
 } from "./layers.ts";
+import { createOverlayLayers, type GpuGraphOverlay } from "./overlay.ts";
 import { buildWindowScene, type WindowScene } from "./scene.ts";
 import type { GraphWindow, GraphWindowSource } from "./streaming/source.ts";
 import {
@@ -64,10 +64,13 @@ import {
 import { selectTopIndices } from "./topK.ts";
 import {
   DEFAULT_VIEW_STATE,
+  assertFitViewOptions,
   fitSceneViewState,
+  fitViewState,
   MAX_VIEW_ZOOM,
   MIN_VIEW_ZOOM,
   normalizeViewState,
+  type FitInsets,
   type Size,
   type ViewState,
 } from "./viewport.ts";
@@ -124,6 +127,20 @@ export interface GpuGraphStats {
   zoom: number;
 }
 
+export interface FitBoundsOptions {
+  /** Screen pixels left clear around the bounds. Default: 9% of the
+   *  uncovered width and height on each side. */
+  padding?: number;
+  /** Screen pixels along each edge covered by UI. The bounds are framed in
+   *  the rest of the canvas. */
+  insets?: FitInsets;
+}
+
+/** A fit waiting to be applied: to the whole graph, or to a caller's box. */
+type PendingFit =
+  | { kind: "extent" }
+  | { kind: "bounds"; bounds: ViewportBounds; options: FitBoundsOptions };
+
 const FRAME_SAMPLE_LIMIT = 120;
 
 /** A label candidate with its text decoded and box measured once per window. */
@@ -160,8 +177,12 @@ export class GpuGraph {
   private scene: WindowScene | null = null;
   private window: GraphWindow | null = null;
   private extent: ViewportBounds | null = null;
-  private lastFit: FitViewRecord | null = null;
-  private fitToken = 0;
+  /** The one owner of "frame something once the canvas can": set by fit()
+   *  and fitBounds(), cleared by setView() and once applied. It starts as a
+   *  fit to the whole graph, which is the automatic first fit. A fit waits
+   *  while the canvas is unmeasured (0 or 1 px) or the extent it needs has
+   *  not arrived, so it is applied once, at the real size. */
+  private pendingFit: PendingFit | null = { kind: "extent" };
   private arrowLength = 0;
   private hovered: number | null = null;
   /** Per-window label inputs, decoded once: candidate indices in rank
@@ -194,6 +215,7 @@ export class GpuGraph {
     ["pointerup", (event) => this.handlePointerUp(event)],
   ];
   private edgeLimitPolicy: (zoom: number) => number | null;
+  private overlayLayers: Layer[] = [];
 
   constructor(options: GpuGraphOptions) {
     this.options = options;
@@ -234,20 +256,35 @@ export class GpuGraph {
       (extent) => {
         if (this.destroyed) return;
         this.extent = extent;
-        this.fit();
+        this.applyFit();
       },
       (error: unknown) => this.reportError(error),
     );
   }
 
-  /** Frame the whole graph. */
   private reportError(error: unknown): void {
     if (this.options.onError) this.options.onError(error);
     else console.error("gpu-graph:", error);
   }
 
+  /** Frame the whole graph, now or as soon as its extent and the canvas
+   *  size are known. */
   fit(): void {
-    this.fitToken += 1;
+    this.pendingFit = { kind: "extent" };
+    this.applyFit();
+  }
+
+  /** Frame ``bounds``, in layout coordinates, inside the part of the canvas
+   *  that ``insets`` leaves uncovered. Applied now, or once the canvas has a
+   *  size. A later ``setView`` or ``fit`` replaces it. */
+  fitBounds(bounds: ViewportBounds, options: FitBoundsOptions = {}): void {
+    const { minX, minY, maxX, maxY } = bounds;
+    if (![minX, minY, maxX, maxY].every(Number.isFinite) || minX > maxX || minY > maxY) {
+      throw new RangeError("fitBounds needs finite bounds with min at or below max.");
+    }
+    // Checked now, so a bad option throws here rather than on a later resize.
+    assertFitViewOptions(options);
+    this.pendingFit = { kind: "bounds", bounds: { minX, minY, maxX, maxY }, options };
     this.applyFit();
   }
 
@@ -257,8 +294,11 @@ export class GpuGraph {
     this.streamer.setBudget(maxNodes, maxEdges);
   }
 
-  /** Move the camera. ``zoom`` is log2 pixels per layout unit. */
+  /** Move the camera. ``zoom`` is log2 pixels per layout unit. It cancels
+   *  any fit still waiting, the automatic first fit included, so a camera
+   *  placed before the extent or the canvas size arrives stays put. */
   setView(view: { x: number; y: number; zoom: number }): void {
+    this.pendingFit = null;
     this.updateView({ target: [view.x, view.y, 0], zoom: view.zoom });
   }
 
@@ -303,6 +343,13 @@ export class GpuGraph {
     this.renderLayers();
   }
 
+  /** Draw paths, points and pinned labels over the graph, in layout
+   *  coordinates, independent of which window is loaded. ``null`` clears. */
+  setOverlay(overlay: GpuGraphOverlay | null): void {
+    this.overlayLayers = overlay ? (createOverlayLayers(overlay) as Layer[]) : [];
+    this.renderLayers();
+  }
+
   /** Force a redraw next frame, for frame-rate measurement. */
   redraw(): void {
     this.deck?.redraw("gpu-graph: redraw requested");
@@ -343,17 +390,25 @@ export class GpuGraph {
     this.reportViewport();
   }
 
+  /** Apply the pending fit if the canvas is measured and what it frames is
+   *  known, then forget it, so an ordinary resize never moves the camera. */
   private applyFit(): void {
-    if (!this.extent) return;
-    if (!shouldFitView(this.lastFit, this.fitToken, this.size)) return;
-    this.lastFit = {
-      fitToken: this.fitToken,
-      width: this.size.width,
-      height: this.size.height,
-    };
-    this.updateView(
-      fitSceneViewState(this.extent, this.scene ?? { nodeCount: 0, nodeRadii: [] }, this.size),
-    );
+    const pending = this.pendingFit;
+    if (!pending || this.size.width <= 1 || this.size.height <= 1) return;
+    const view = this.pendingFitView(pending);
+    if (!view) return;
+    this.pendingFit = null;
+    this.updateView(view);
+  }
+
+  /** The view a pending fit asks for, or ``null`` while the graph's extent
+   *  has not arrived (or the graph is empty). */
+  private pendingFitView(pending: PendingFit): ViewState | null {
+    if (pending.kind === "bounds") {
+      return fitViewState(pending.bounds, this.size, pending.options);
+    }
+    if (!this.extent) return null;
+    return fitSceneViewState(this.extent, this.scene ?? { nodeCount: 0, nodeRadii: [] }, this.size);
   }
 
   private handleViewStateChange(
@@ -432,7 +487,12 @@ export class GpuGraph {
   }
 
   private renderLayers(): void {
-    if (!this.scene || !this.deck) return;
+    if (!this.deck) return;
+    if (!this.scene) {
+      // No window yet: an overlay can still be shown on its own.
+      this.deck.setProps({ layers: [...this.overlayLayers] });
+      return;
+    }
     const drawn = this.drawnEdgeCount();
     if (this.baseLayers?.scene !== this.scene || this.baseLayers.drawn !== drawn) {
       const visible = this.visibleScene();
@@ -453,6 +513,7 @@ export class GpuGraph {
       layers.push(createHighlightNodeLayer(scene, ["hovered"], () => hovered));
     }
     if (this.labels.length > 0) layers.push(createLabelLayer(this.labels));
+    layers.push(...this.overlayLayers);
     this.deck.setProps({ layers });
   }
 
