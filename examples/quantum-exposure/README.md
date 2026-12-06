@@ -6,6 +6,8 @@ example builds the npm and PyPI dependency graph from
 separate it from a library that implements RSA or elliptic-curve
 cryptography, lays it out once and draws it with gpu-graph.
 
+Explore the live map at [quantum.lodgelabs.ai](https://quantum.lodgelabs.ai).
+
 It measures **exposure, not vulnerability**: a path to one of these libraries,
 not proof that a package calls its RSA or elliptic-curve code.
 
