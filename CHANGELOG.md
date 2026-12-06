@@ -5,7 +5,7 @@ All notable changes to this package are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may
 change the API.
 
-## Unreleased
+## 0.2.0
 
 ### Added
 
