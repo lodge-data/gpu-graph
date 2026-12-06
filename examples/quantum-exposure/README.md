@@ -10,6 +10,8 @@ It measures **exposure, not vulnerability**: a path to one of these libraries,
 not proof that a package calls its RSA or elliptic-curve code.
 
 Built by [Lodge](https://lodgelabs.ai?utm_source=github&utm_medium=example&utm_campaign=quantum-graph).
+The viewer in `app/` searches any npm or PyPI package and draws its path to
+the crypto library it depends on.
 
 ## The snapshot of 2026-11-30
 
@@ -40,8 +42,27 @@ GCP_PROJECT=my-project ./pipeline/run.sh
 | `pipeline/build.py` | Breadth-first exposure distances from the seeds in `pipeline/seeds.json`, the drawn subset, and the CSV dataset. |
 | `pipeline/layout.ts` | gpu-graph's multilevel layout, ranks (seeds first, then most depended on), colors by exposure, writes `quantum-exposure.ggraph`. |
 | `pipeline/bundle.py` | The downloadable dataset: README with the real counts, license, checksums. |
+| `pipeline/tiles.ts` | The viewer's tile pyramid (`site/data/tiles/`): about 1,200 gzipped tiles of at most 2,048 nodes, read by gpu-graph's tiled window source, so a phone loads under 1 MB to draw the map. |
+| `pipeline/app_data.py` | The viewer's search index over all 14.7M packages (range shards of about 128 KB) and per-package details with exposure paths. |
 
-Output lands in `data/` (about 2 GB, git-ignored).
+Output lands in `data/` (about 3 GB, git-ignored).
+
+## The viewer
+
+`app/` is a static site: Vite builds the page into the site directory next
+to `data/`, and a Cloudflare Worker (`app/worker/`) gives each package page,
+like `/npm/ethers`, its own title and link preview.
+
+```bash
+npx vite --config examples/quantum-exposure/app/vite.config.ts   # http://127.0.0.1:21180
+QUANTUM_SITE_DIR=<data>/site npx vite build --config examples/quantum-exposure/app/vite.config.ts
+cd examples/quantum-exposure/app && npx wrangler deploy --config wrangler.jsonc --assets <data>/site
+```
+
+`app/scripts/og-image.ts` renders the link-preview image from the running
+page. `exapp/build.ts` assembles the same viewer as a Lodge app with a smaller
+graph compiled in (the 30,000 most depended-on packages and their paths),
+because a Lodge app cannot fetch.
 
 ## Data license
 

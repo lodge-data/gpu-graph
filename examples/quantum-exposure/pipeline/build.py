@@ -254,6 +254,14 @@ def main() -> None:
         distance, via, seed_of, dependents, keep,
     )
 
+    # Whole-graph columns, for app_data.py's search index.
+    full = args.out / "full"
+    full.mkdir(parents=True, exist_ok=True)
+    distance.tofile(full / "distance.u8")
+    via.astype(np.int64).tofile(full / "via.i64")
+    dependents.astype(np.int64).tofile(full / "dependents.i64")
+    np.where(keep, np.cumsum(keep) - 1, -1).astype(np.int64).tofile(full / "drawn_index.i64")
+
     dataset = args.out / "dataset"
     dataset.mkdir(parents=True, exist_ok=True)
     write_dataset(dataset, columns, distance, via, seed_of, dependents, keep, snapshot)

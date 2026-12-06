@@ -55,6 +55,7 @@ import {
   nodeLabelAnchor,
   type GraphLabelDatum,
 } from "./layers.ts";
+import { createOverlayLayers, type GpuGraphOverlay } from "./overlay.ts";
 import { buildWindowScene, type WindowScene } from "./scene.ts";
 import type { GraphWindow, GraphWindowSource } from "./streaming/source.ts";
 import {
@@ -162,6 +163,9 @@ export class GpuGraph {
   private extent: ViewportBounds | null = null;
   private lastFit: FitViewRecord | null = null;
   private fitToken = 0;
+  /** Set once the caller places the camera, so the automatic first fit
+   *  does not undo it when the extent arrives. */
+  private viewPlaced = false;
   private arrowLength = 0;
   private hovered: number | null = null;
   /** Per-window label inputs, decoded once: candidate indices in rank
@@ -194,6 +198,7 @@ export class GpuGraph {
     ["pointerup", (event) => this.handlePointerUp(event)],
   ];
   private edgeLimitPolicy: (zoom: number) => number | null;
+  private overlayLayers: Layer[] = [];
 
   constructor(options: GpuGraphOptions) {
     this.options = options;
@@ -234,18 +239,18 @@ export class GpuGraph {
       (extent) => {
         if (this.destroyed) return;
         this.extent = extent;
-        this.fit();
+        if (!this.viewPlaced) this.fit();
       },
       (error: unknown) => this.reportError(error),
     );
   }
 
-  /** Frame the whole graph. */
   private reportError(error: unknown): void {
     if (this.options.onError) this.options.onError(error);
     else console.error("gpu-graph:", error);
   }
 
+  /** Frame the whole graph. */
   fit(): void {
     this.fitToken += 1;
     this.applyFit();
@@ -257,8 +262,10 @@ export class GpuGraph {
     this.streamer.setBudget(maxNodes, maxEdges);
   }
 
-  /** Move the camera. ``zoom`` is log2 pixels per layout unit. */
+  /** Move the camera. ``zoom`` is log2 pixels per layout unit. Called before
+   *  the graph's extent loads, it replaces the automatic first fit. */
   setView(view: { x: number; y: number; zoom: number }): void {
+    this.viewPlaced = true;
     this.updateView({ target: [view.x, view.y, 0], zoom: view.zoom });
   }
 
@@ -303,6 +310,13 @@ export class GpuGraph {
     this.renderLayers();
   }
 
+  /** Draw paths, points and pinned labels over the graph, in layout
+   *  coordinates, independent of which window is loaded. ``null`` clears. */
+  setOverlay(overlay: GpuGraphOverlay | null): void {
+    this.overlayLayers = overlay ? (createOverlayLayers(overlay) as Layer[]) : [];
+    this.renderLayers();
+  }
+
   /** Force a redraw next frame, for frame-rate measurement. */
   redraw(): void {
     this.deck?.redraw("gpu-graph: redraw requested");
@@ -344,7 +358,9 @@ export class GpuGraph {
   }
 
   private applyFit(): void {
-    if (!this.extent) return;
+    // Nothing to fit until fit() has run once, by the extent arriving or by
+    // the caller. A camera the caller placed first stays where it is.
+    if (!this.extent || this.fitToken === 0) return;
     if (!shouldFitView(this.lastFit, this.fitToken, this.size)) return;
     this.lastFit = {
       fitToken: this.fitToken,
@@ -432,7 +448,12 @@ export class GpuGraph {
   }
 
   private renderLayers(): void {
-    if (!this.scene || !this.deck) return;
+    if (!this.deck) return;
+    if (!this.scene) {
+      // No window yet: an overlay can still be shown on its own.
+      this.deck.setProps({ layers: [...this.overlayLayers] });
+      return;
+    }
     const drawn = this.drawnEdgeCount();
     if (this.baseLayers?.scene !== this.scene || this.baseLayers.drawn !== drawn) {
       const visible = this.visibleScene();
@@ -453,6 +474,7 @@ export class GpuGraph {
       layers.push(createHighlightNodeLayer(scene, ["hovered"], () => hovered));
     }
     if (this.labels.length > 0) layers.push(createLabelLayer(this.labels));
+    layers.push(...this.overlayLayers);
     this.deck.setProps({ layers });
   }
 
