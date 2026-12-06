@@ -56,4 +56,5 @@ jobs:
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - run: npm publish dist/*.tgz --access public --provenance
+      # The ./ matters: npm reads a bare dist/<name>.tgz as a GitHub owner/repo spec.
+      - run: npm publish ./dist/*.tgz --access public --provenance
