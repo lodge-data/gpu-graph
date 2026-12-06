@@ -109,8 +109,9 @@ Methods:
 
 | Method | |
 | --- | --- |
-| `fit()` | Fit the view to the whole graph. |
-| `setView({ x, y, zoom })` | Move the camera. |
+| `fit()` | Fit the view to the whole graph, now or as soon as the extent and the canvas size are known. |
+| `fitBounds(bounds, { padding?, insets? })` | Frame a box in layout coordinates. `insets` (`{ left?, right?, top?, bottom? }`, screen pixels) is the part of the canvas covered by your UI, and the box is centered in the rest. `padding` is screen pixels kept clear around the box, by default 9% of the uncovered width and height. |
+| `setView({ x, y, zoom })` | Move the camera. It cancels any fit still waiting, the automatic first fit included. |
 | `setBudget(maxNodes, maxEdges)` | Change the budget and re-request the window. |
 | `setEdgeLimitForZoom(policy)` | Replace the edge thinning policy, `null` to draw every edge. |
 | `stats()` | Nodes loaded, edges drawn, fps, p50 and p95 frame time, last window time and zoom. |
@@ -191,6 +192,56 @@ LIMIT $5;
 The renderer quantizes camera bounds to tiles larger than the screen, debounces
 requests by 80 ms, aborts superseded ones, tolerates responses that arrive out
 of order and keeps a small tile cache, so a source only has to answer the query.
+
+## Static tile pyramids
+
+A graph too large to send to the browser in one file can be cut into a tile
+pyramid and served from any static host or CDN, with no server code.
+
+```bash
+npx gpu-graph-tiles graph.ggraph -o public/tiles --gzip
+```
+
+```ts
+import { GpuGraph, loadTiledWindowSource } from "@lodge-labs/gpu-graph";
+
+const source = await loadTiledWindowSource("/tiles/manifest.json");
+new GpuGraph({ container, source });
+```
+
+The command writes `manifest.json`, one `level/x/y.ggtile` file per occupied
+tile and, for tiles with more than `--inline-edges` edges, a
+`level/x/y.edges.ggtile` file that is loaded only once the view is well inside
+the tile. Other flags: `--capacity` (most nodes per tile, default 4096),
+`--max-level` (default 14) and `--clean` (empty the folder first).
+
+With `--gzip` every tile file is gzipped and named with a `.gz` suffix, and the
+manifest records `"encoding": "gzip"`. Most hosts compress only the content
+types they know, and binary tiles are not one of them. The loader inflates
+these files itself with `DecompressionStream`, so serve them as plain bytes
+with no `Content-Encoding`. A host that does add `Content-Encoding: gzip` also
+works, because bytes that arrive already inflated are used as they are.
+
+From code:
+
+- `buildTilePyramid(graph, { tileCapacity?, maxLevel?, inlineEdges?, home? })`
+  returns `{ manifest, tiles }`. Without `graph.ids`, each node's id is its
+  index. `home` is recorded as the manifest's `home` box.
+- `writeTilePyramid(pyramid, dir, { gzip? })` from
+  `@lodge-labs/gpu-graph/node` (Node only) writes the folder and resolves to
+  per-level stats: `{ levels: [{ level, tiles, edgeFiles, rawBytes,
+  writtenBytes, largestFile }], files, writtenBytes }`.
+- `loadTiledWindowSource(manifestUrl, { fetch?, detail?, cacheTiles?,
+  edgeFileLevels? })` fetches the manifest and loads tiles relative to it.
+  `createTiledWindowSource({ manifest, loadTile, ... })` takes your own
+  `loadTile(path, signal)`, which returns a file's bytes as stored. Paths
+  carry the `.gz` suffix for a gzip pyramid, and the source inflates them.
+- The source's `extent()` returns the manifest's `home` box when there is one,
+  so the first fit opens on it, and the whole `extent` otherwise.
+
+Manifest fields beyond the tile lists: `extent` (every node's bounding box),
+`home` (optional, the box a viewer opens on) and `encoding` (optional,
+`"gzip"` or absent for plain files).
 
 ## Precomputing a layout
 

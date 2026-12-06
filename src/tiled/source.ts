@@ -11,13 +11,23 @@
 
 import type { ViewportBounds } from "../bounds.ts";
 import type { GraphWindow, GraphWindowRequest, GraphWindowSource } from "../streaming/source.ts";
-import { tileCode, tileEdgesPath, tileIndex, tilePath, type TilePyramidManifest } from "./build.ts";
+import {
+  assertBounds,
+  tileCode,
+  tileEdgesPath,
+  tileIndex,
+  tilePath,
+  type TilePyramidManifest,
+} from "./build.ts";
 import { decodeTile, decodeTileEdges, withTileEdges, type GraphTile } from "./format.ts";
 
 export interface TiledWindowSourceOptions {
   manifest: TilePyramidManifest;
-  /** Fetch one file's bytes, given its path under the pyramid:
-   *  ``level/x/y.ggtile`` or ``level/x/y.edges.ggtile``. */
+  /** Fetch one file's bytes as stored, given its path under the pyramid:
+   *  ``level/x/y.ggtile`` or ``level/x/y.edges.ggtile``, with ``.gz``
+   *  appended when the manifest's ``encoding`` is ``"gzip"``. The source
+   *  inflates gzipped bytes itself. Bytes that a server already inflated
+   *  (sent with ``Content-Encoding: gzip``) are accepted as they are. */
   loadTile: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   /** Load a tile's overflow edges once the view is this many levels deeper
    *  than the tile. Default 2. */
@@ -36,7 +46,9 @@ export interface TiledWindowSource extends GraphWindowSource {
   cachedTileCount(): number;
 }
 
-/** Fetch a manifest and build a source that loads tiles relative to it. */
+/** Fetch a manifest and build a source that loads tiles relative to it.
+ *  Gzip-encoded pyramids are inflated in the browser, so their files can be
+ *  served as plain bytes with no ``Content-Encoding``. */
 export async function loadTiledWindowSource(
   manifestUrl: string,
   options: Omit<TiledWindowSourceOptions, "manifest" | "loadTile"> & {
@@ -59,6 +71,38 @@ export async function loadTiledWindowSource(
   });
 }
 
+const GZIP_MAGIC_0 = 0x1f;
+const GZIP_MAGIC_1 = 0x8b;
+
+function isGzip(bytes: Uint8Array): boolean {
+  return bytes.length >= 2 && bytes[0] === GZIP_MAGIC_0 && bytes[1] === GZIP_MAGIC_1;
+}
+
+/** Inflate a gzip file with the platform's ``DecompressionStream``. Bytes
+ *  without the gzip magic number are returned as they are: a host that sent
+ *  the file with ``Content-Encoding: gzip`` has already had it inflated. */
+export async function inflateGzip(source: ArrayBuffer | Uint8Array): Promise<Uint8Array> {
+  const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
+  if (!isGzip(bytes)) return bytes;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error("gpu-graph: this platform has no DecompressionStream to inflate gzip tiles.");
+  }
+  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Throws unless ``manifest`` is a version 1 tile manifest this reader
+ *  understands. */
+function assertManifest(manifest: TilePyramidManifest): void {
+  if (manifest.format !== "gpu-graph-tiles" || manifest.version !== 1) {
+    throw new RangeError("Not a version 1 gpu-graph tile manifest.");
+  }
+  if (manifest.encoding !== undefined && manifest.encoding !== "gzip") {
+    throw new RangeError(`Unsupported tile encoding ${JSON.stringify(manifest.encoding)}.`);
+  }
+  if (manifest.home) assertBounds("Tile manifest home", manifest.home);
+}
+
 /** First edge slot of each tile-local owner, so a node's edges are a range.
  *  Built once per decoded tile. */
 const ownerStartCache = new WeakMap<GraphTile, Uint32Array>();
@@ -79,14 +123,13 @@ function abortError(): DOMException {
 
 export function createTiledWindowSource(options: TiledWindowSourceOptions): TiledWindowSource {
   const { manifest } = options;
-  if (manifest.format !== "gpu-graph-tiles" || manifest.version !== 1) {
-    throw new RangeError("Not a version 1 gpu-graph tile manifest.");
-  }
+  assertManifest(manifest);
+  const encoding = manifest.encoding;
   const detail = options.detail ?? 3;
   const cacheLimit = options.cacheTiles ?? 384;
   const edgeFileLevels = options.edgeFileLevels ?? 2;
   const occupied = manifest.tiles.map((codes) => new Set(codes));
-  const withEdgeFile = (manifest.edgeFiles ?? []).map((codes) => new Set(codes));
+  const withEdgeFile = manifest.edgeFiles.map((codes) => new Set(codes));
   const cache = new Map<string, GraphTile>();
   const pending = new Map<string, { promise: Promise<GraphTile>; controller: AbortController; waiting: number }>();
 
@@ -115,25 +158,24 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     signal: AbortSignal | undefined,
     load: (signal: AbortSignal) => Promise<GraphTile>,
   ): Promise<GraphTile> => {
-    const path = key;
-    const cached = cache.get(path);
+    const cached = cache.get(key);
     if (cached) {
-      remember(path, cached);
+      remember(key, cached);
       return Promise.resolve(cached);
     }
-    let entry = pending.get(path);
+    let entry = pending.get(key);
     if (!entry) {
       const controller = new AbortController();
       const promise = load(controller.signal)
         .then((tile) => {
-          remember(path, tile);
+          remember(key, tile);
           return tile;
         })
         .finally(() => {
-          if (pending.get(path) === entry) pending.delete(path);
+          if (pending.get(key) === entry) pending.delete(key);
         });
       entry = { promise, controller, waiting: 0 };
-      pending.set(path, entry);
+      pending.set(key, entry);
     }
     const job = entry;
     job.waiting += 1;
@@ -143,7 +185,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
         if (job.waiting === 0) {
           // Forget it now, so a window asking for this tile next starts a
           // fresh fetch instead of joining one that is being cancelled.
-          if (pending.get(path) === job) pending.delete(path);
+          if (pending.get(key) === job) pending.delete(key);
           job.controller.abort();
         }
         reject(abortError());
@@ -170,8 +212,14 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     edgesPath: string | null;
   }
 
+  /** A stored file's bytes, inflated when the pyramid is gzip-encoded. */
+  const loadFile = async (path: string, signal: AbortSignal): Promise<ArrayBuffer | Uint8Array> => {
+    const bytes = await options.loadTile(path, signal);
+    return encoding === "gzip" ? inflateGzip(bytes) : bytes;
+  };
+
   const nodeTile = (ref: TileRef, signal: AbortSignal | undefined) =>
-    shared(ref.path, signal, async (inner) => decodeTile(await options.loadTile(ref.path, inner)));
+    shared(ref.path, signal, async (inner) => decodeTile(await loadFile(ref.path, inner)));
 
   /** The tile with its edge file merged in, when it has one. */
   const fullTile = (ref: TileRef, signal: AbortSignal | undefined): Promise<GraphTile> => {
@@ -180,25 +228,34 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     return shared(`${ref.path}+edges`, signal, async (inner) => {
       const [tile, bytes] = await Promise.all([
         nodeTile(ref, inner),
-        options.loadTile(edgesPath, inner),
+        loadFile(edgesPath, inner),
       ]);
       return withTileEdges(tile, decodeTileEdges(bytes, tile.nodeCount));
     });
   };
 
+  /** The tile x and y ranges, inclusive, that ``bounds`` covers at level
+   *  ``z``. */
+  const tileRange = (bounds: ViewportBounds, z: number) => ({
+    x0: tileIndex(bounds.minX, manifest.originX, manifest.size, z),
+    x1: tileIndex(bounds.maxX, manifest.originX, manifest.size, z),
+    y0: tileIndex(bounds.minY, manifest.originY, manifest.size, z),
+    y1: tileIndex(bounds.maxY, manifest.originY, manifest.size, z),
+  });
+
   const tilesFor = (bounds: ViewportBounds, level: number): TileRef[] => {
     const refs: TileRef[] = [];
     for (let z = 0; z <= level; z += 1) {
-      const x0 = tileIndex(bounds.minX, manifest.originX, manifest.size, z);
-      const x1 = tileIndex(bounds.maxX, manifest.originX, manifest.size, z);
-      const y0 = tileIndex(bounds.minY, manifest.originY, manifest.size, z);
-      const y1 = tileIndex(bounds.maxY, manifest.originY, manifest.size, z);
+      const { x0, x1, y0, y1 } = tileRange(bounds, z);
       for (let x = x0; x <= x1; x += 1) {
         for (let y = y0; y <= y1; y += 1) {
           const code = tileCode(z, x, y);
           if (!occupied[z]?.has(code)) continue;
           const edges = level - z >= edgeFileLevels && withEdgeFile[z]?.has(code);
-          refs.push({ path: tilePath(z, x, y), edgesPath: edges ? tileEdgesPath(z, x, y) : null });
+          refs.push({
+            path: tilePath(z, x, y, encoding),
+            edgesPath: edges ? tileEdgesPath(z, x, y, encoding) : null,
+          });
         }
       }
     }
@@ -210,10 +267,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   const deeperOverlaps = (bounds: ViewportBounds, level: number): boolean => {
     const z = level + 1;
     if (z > manifest.maxLevel) return false;
-    const x0 = tileIndex(bounds.minX, manifest.originX, manifest.size, z);
-    const x1 = tileIndex(bounds.maxX, manifest.originX, manifest.size, z);
-    const y0 = tileIndex(bounds.minY, manifest.originY, manifest.size, z);
-    const y1 = tileIndex(bounds.maxY, manifest.originY, manifest.size, z);
+    const { x0, x1, y0, y1 } = tileRange(bounds, z);
     for (let x = x0; x <= x1; x += 1) {
       for (let y = y0; y <= y1; y += 1) {
         if (occupied[z]?.has(tileCode(z, x, y))) return true;
@@ -300,7 +354,8 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   };
 
   return {
-    extent: async () => manifest.extent,
+    // The home box, when the pyramid has one, is where a viewer opens.
+    extent: async () => manifest.home ?? manifest.extent,
     fetchWindow,
     levelFor,
     cachedTileCount: () => cache.size,

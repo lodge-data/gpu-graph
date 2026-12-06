@@ -15,6 +15,10 @@ import { boundsOfPositions } from "../bounds.ts";
 import { rankOrder, type StaticGraph } from "../streaming/source.ts";
 import { encodeTile, encodeTileEdges } from "./format.ts";
 
+/** How tile and edge files are stored. ``"gzip"``: each file is gzipped and
+ *  named with a ``.gz`` suffix, and the reader inflates it itself. */
+export type TileEncoding = "gzip";
+
 export interface TilePyramidManifest {
   format: "gpu-graph-tiles";
   version: 1;
@@ -22,6 +26,10 @@ export interface TilePyramidManifest {
   edgeCount: number;
   /** Bounding box of every node. */
   extent: ViewportBounds;
+  /** The box a viewer opens on, when it should not be the whole extent. */
+  home?: ViewportBounds;
+  /** Absent when the files are stored as plain ``.ggtile`` bytes. */
+  encoding?: TileEncoding;
   /** The root tile: a square with its lower corner at ``originX, originY``. */
   originX: number;
   originY: number;
@@ -46,7 +54,12 @@ export interface TilePyramidOptions {
   /** Most edges kept in a tile file, those of its most important nodes.
    *  The rest go to the tile's edge file. Default 8,192. */
   inlineEdges?: number;
+  /** Recorded as the manifest's ``home``: the box a viewer opens on. */
+  home?: ViewportBounds;
 }
+
+/** A graph to cut into tiles. Without ``ids``, each node's id is its index. */
+export type TilePyramidInput = Omit<StaticGraph, "ids"> & { ids?: Uint32Array };
 
 export interface BuiltTile {
   level: number;
@@ -55,8 +68,6 @@ export interface BuiltTile {
   bytes: Uint8Array;
   /** The overflow edges, when the tile had more than ``inlineEdges``. */
   edgeBytes: Uint8Array | null;
-  nodeCount: number;
-  edgeCount: number;
 }
 
 export interface TilePyramid {
@@ -64,14 +75,20 @@ export interface TilePyramid {
   tiles: BuiltTile[];
 }
 
-/** The path of a tile under a pyramid's root: ``level/x/y.ggtile``. */
-export function tilePath(level: number, x: number, y: number): string {
-  return `${level}/${x}/${y}.ggtile`;
+function encodingSuffix(encoding: TileEncoding | undefined): string {
+  return encoding === "gzip" ? ".gz" : "";
 }
 
-/** The path of a tile's overflow edges: ``level/x/y.edges.ggtile``. */
-export function tileEdgesPath(level: number, x: number, y: number): string {
-  return `${level}/${x}/${y}.edges.ggtile`;
+/** The path of a tile under a pyramid's root: ``level/x/y.ggtile``, with
+ *  ``.gz`` appended for a gzip-encoded pyramid. */
+export function tilePath(level: number, x: number, y: number, encoding?: TileEncoding): string {
+  return `${level}/${x}/${y}.ggtile${encodingSuffix(encoding)}`;
+}
+
+/** The path of a tile's overflow edges: ``level/x/y.edges.ggtile``, with
+ *  ``.gz`` appended for a gzip-encoded pyramid. */
+export function tileEdgesPath(level: number, x: number, y: number, encoding?: TileEncoding): string {
+  return `${level}/${x}/${y}.edges.ggtile${encodingSuffix(encoding)}`;
 }
 
 export function tileCode(level: number, x: number, y: number): number {
@@ -85,8 +102,22 @@ export function tileIndex(value: number, origin: number, size: number, level: nu
   return Math.min(count - 1, Math.max(0, index));
 }
 
+/** Throws unless ``bounds`` has finite corners with min below max. */
+export function assertBounds(name: string, bounds: ViewportBounds): void {
+  const { minX, minY, maxX, maxY } = bounds;
+  if (![minX, minY, maxX, maxY].every(Number.isFinite) || minX >= maxX || minY >= maxY) {
+    throw new RangeError(`${name} must have finite corners with min below max.`);
+  }
+}
+
+function identityIds(nodeCount: number): Uint32Array {
+  const ids = new Uint32Array(nodeCount);
+  for (let index = 0; index < nodeCount; index += 1) ids[index] = index;
+  return ids;
+}
+
 export function buildTilePyramid(
-  graph: StaticGraph,
+  input: TilePyramidInput,
   options: TilePyramidOptions = {},
 ): TilePyramid {
   const capacity = options.tileCapacity ?? 4096;
@@ -100,6 +131,11 @@ export function buildTilePyramid(
   }
   if (!Number.isInteger(maxLevel) || maxLevel < 0 || maxLevel > 24) {
     throw new RangeError("maxLevel must be an integer from 0 to 24.");
+  }
+  if (options.home) assertBounds("home", options.home);
+  const graph: StaticGraph = { ...input, ids: input.ids ?? identityIds(input.nodeCount) };
+  if (graph.ids.length !== graph.nodeCount) {
+    throw new RangeError(`ids has ${graph.ids.length} values, expected ${graph.nodeCount}.`);
   }
   const n = graph.nodeCount;
   assertUniqueIds(graph.ids);
@@ -134,10 +170,10 @@ export function buildTilePyramid(
 
   // 2. Dense tile numbering and each node's slot in its tile, in rank order.
   const tileKeys: Array<{ level: number; code: number; count: number }> = [];
-  const tileIdOf = new Map<string, number>();
+  const tileIdOf = fill.map(() => new Map<number, number>());
   for (let level = 0; level <= maxLevel; level += 1) {
     for (const code of [...fill[level].keys()].sort((a, b) => a - b)) {
-      tileIdOf.set(`${level}:${code}`, tileKeys.length);
+      tileIdOf[level].set(code, tileKeys.length);
       tileKeys.push({ level, code, count: fill[level].get(code) ?? 0 });
     }
   }
@@ -147,7 +183,7 @@ export function buildTilePyramid(
   const memberFill = new Uint32Array(tileKeys.length);
   for (let rank = 0; rank < n; rank += 1) {
     const node = order[rank];
-    const tile = tileIdOf.get(`${levelOf[node]}:${codeOf[node]}`);
+    const tile = tileIdOf[levelOf[node]].get(codeOf[node]);
     if (tile === undefined) throw new Error("internal: node without a tile");
     tileOf[node] = tile;
     localOf[node] = memberFill[tile];
@@ -242,7 +278,7 @@ export function buildTilePyramid(
     const side = 2 ** level;
     const x = Math.floor(code / side);
     const y = code - x * side;
-    tiles.push({ level, x, y, bytes, edgeBytes, nodeCount: count, edgeCount: sorted.length });
+    tiles.push({ level, x, y, bytes, edgeBytes });
     manifestTiles[level].push(code);
     if (edgeBytes) manifestEdgeFiles[level].push(code);
   }
@@ -257,6 +293,7 @@ export function buildTilePyramid(
       nodeCount: n,
       edgeCount: graph.edgeCount,
       extent,
+      ...(options.home ? { home: { ...options.home } } : {}),
       originX,
       originY,
       size,

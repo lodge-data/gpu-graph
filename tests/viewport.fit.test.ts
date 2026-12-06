@@ -63,3 +63,28 @@ describe("fitViewState", () => {
     expect(fitted.target).toEqual([25, 40, 0]);
   });
 });
+
+describe("fitViewState padding and insets", () => {
+  const bounds = { minX: 0, minY: 0, maxX: 100, maxY: 50 };
+
+  it("fits inside the padding", () => {
+    const view = fitViewState(bounds, SIZE, { padding: 100 });
+    // 1000 x 600 pixels left: the 100 x 50 box fits at 10 pixels per unit.
+    expect(2 ** view.zoom).toBeCloseTo(10);
+    expect(view.target).toEqual([50, 25, 0]);
+  });
+
+  it("centres the box in the area the insets leave uncovered", () => {
+    const view = fitViewState(bounds, SIZE, { padding: 0, insets: { right: 400, top: 100 } });
+    const scale = 2 ** view.zoom;
+    // Uncovered: x 0..800 and y 100..800, centred at (400, 450).
+    expect((50 - view.target[0]) * scale + SIZE.width / 2).toBeCloseTo(400);
+    expect((25 - view.target[1]) * scale + SIZE.height / 2).toBeCloseTo(450);
+    expect(scale).toBeCloseTo(Math.min(800 / 100, 700 / 50));
+  });
+
+  it("refuses negative or non-finite padding and insets", () => {
+    expect(() => fitViewState(bounds, SIZE, { padding: -1 })).toThrow(/padding/);
+    expect(() => fitViewState(bounds, SIZE, { insets: { bottom: Number.POSITIVE_INFINITY } })).toThrow(/insets.bottom/);
+  });
+});

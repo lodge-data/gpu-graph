@@ -76,27 +76,92 @@ export function fitSceneViewState(
   return fitViewState(bounds, size, { maxZoom: fitZoomCap(maxRadius) });
 }
 
+/** Screen pixels along each canvas edge covered by UI, such as a side panel
+ *  or a toolbar. A fit frames its bounds in the rest of the canvas. */
+export interface FitInsets {
+  left?: number;
+  right?: number;
+  top?: number;
+  bottom?: number;
+}
+
+export interface FitViewOptions {
+  /** Highest zoom the fit may use. */
+  maxZoom?: number;
+  /** Screen pixels left clear on every side of the bounds, inside the
+   *  uncovered area. Default: 9% of the uncovered width and height. */
+  padding?: number;
+  insets?: FitInsets;
+}
+
+/** Share of the uncovered area the bounds fill when no padding is given. */
+const DEFAULT_FIT_FILL = 0.82;
+
+function assertPixels(name: string, value: number | undefined): void {
+  if (value === undefined) return;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new RangeError(`${name} must be a finite number of pixels, 0 or more.`);
+  }
+}
+
+/** Throws unless ``padding`` and every inset are finite and 0 or more. */
+export function assertFitViewOptions(options: FitViewOptions): void {
+  assertPixels("padding", options.padding);
+  assertPixels("insets.left", options.insets?.left);
+  assertPixels("insets.right", options.insets?.right);
+  assertPixels("insets.top", options.insets?.top);
+  assertPixels("insets.bottom", options.insets?.bottom);
+}
+
+/** The part of the canvas no inset covers, as its offset and size. */
+function uncoveredArea(size: Size, insets: FitInsets | undefined) {
+  const left = insets?.left ?? 0;
+  const right = insets?.right ?? 0;
+  const top = insets?.top ?? 0;
+  const bottom = insets?.bottom ?? 0;
+  return {
+    left,
+    top,
+    width: Math.max(1, size.width - left - right),
+    height: Math.max(1, size.height - top - bottom),
+  };
+}
+
+/** Frame ``bounds`` in the canvas area left uncovered by ``insets``: its
+ *  centre at that area's centre, and the zoom that fits it there inside
+ *  ``padding``. The zoom stays within ``MIN_VIEW_ZOOM`` and
+ *  ``MAX_VIEW_ZOOM``, the range the renderer allows. */
 export function fitViewState(
   bounds: { minX: number; minY: number; maxX: number; maxY: number },
   size: Size,
-  options: { maxZoom?: number } = {},
+  options: FitViewOptions = {},
 ): ViewState {
-  const centerX = (bounds.minX + bounds.maxX) / 2;
-  const centerY = (bounds.minY + bounds.maxY) / 2;
+  assertFitViewOptions(options);
+  const area = uncoveredArea(size, options.insets);
+  const padding = options.padding;
+  const usableWidth = Math.max(1, padding === undefined ? area.width * DEFAULT_FIT_FILL : area.width - 2 * padding);
+  const usableHeight = Math.max(1, padding === undefined ? area.height * DEFAULT_FIT_FILL : area.height - 2 * padding);
   const spanX = Math.max(1, bounds.maxX - bounds.minX);
   const spanY = Math.max(1, bounds.maxY - bounds.minY);
-  const usableWidth = Math.max(1, size.width * 0.82);
-  const usableHeight = Math.max(1, size.height * 0.82);
-  const scale = Math.max(
-    0.01,
-    Math.min(usableWidth / spanX, usableHeight / spanY),
-  );
+  const scale = Math.max(0.01, Math.min(usableWidth / spanX, usableHeight / spanY));
   // ``min``, so the cap can only ever pull the camera BACK. A set too large to
   // fit still fits; a set small enough to over-zoom stops at the cap and sits
   // centred in the viewport instead of being stretched across it.
+  const capped = Math.min(Math.log2(scale), options.maxZoom ?? Number.POSITIVE_INFINITY);
+  const zoom = Math.min(MAX_VIEW_ZOOM, Math.max(MIN_VIEW_ZOOM, capped));
+  // The camera target sits at the canvas centre. Shift it so the bounds'
+  // centre lands at the uncovered area's centre instead. Layout +y renders
+  // down, so both axes shift the same way.
+  const drawnScale = 2 ** zoom;
+  const offsetX = area.left + area.width / 2 - size.width / 2;
+  const offsetY = area.top + area.height / 2 - size.height / 2;
   return {
-    target: [centerX, centerY, 0],
-    zoom: Math.min(Math.log2(scale), options.maxZoom ?? Number.POSITIVE_INFINITY),
+    target: [
+      (bounds.minX + bounds.maxX) / 2 - offsetX / drawnScale,
+      (bounds.minY + bounds.maxY) / 2 - offsetY / drawnScale,
+      0,
+    ],
+    zoom,
   };
 }
 

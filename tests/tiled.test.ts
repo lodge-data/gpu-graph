@@ -1,10 +1,15 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { createInMemoryWindowSource, type StaticGraph } from "../src/streaming/source.ts";
 import { syntheticGraph } from "../src/synthetic.ts";
 import { layoutGraph } from "../src/layout/index.ts";
 import { buildTilePyramid, tileEdgesPath, tilePath } from "../src/tiled/build.ts";
-import { decodeTile, encodeTile } from "../src/tiled/format.ts";
-import { createTiledWindowSource } from "../src/tiled/source.ts";
+import { decodeTile, encodeTile, withTileEdges } from "../src/tiled/format.ts";
+import { createTiledWindowSource, inflateGzip, loadTiledWindowSource } from "../src/tiled/source.ts";
+import { writeTilePyramid } from "../src/tiled/write.ts";
 
 function laidOut(nodeCount: number): StaticGraph {
   const prepared = syntheticGraph({ nodeCount, seed: 7 });
@@ -227,3 +232,139 @@ describe("tiled window source", () => {
     expect((await source.fetchWindow({ bounds: extent, maxNodes: 10, maxEdges: 10 })).nodeCount).toBe(10);
   });
 });
+
+describe("tile pyramid manifest options", () => {
+  const graph = laidOut(800);
+
+  it("numbers nodes by index when the graph has no ids", () => {
+    const { ids: _ids, ...noIds } = graph;
+    const pyramid = buildTilePyramid(noIds, { tileCapacity: 64, maxLevel: 6 });
+    const seen = pyramid.tiles.flatMap((tile) => [...decodeTile(tile.bytes).ids]).sort((a, b) => a - b);
+    expect(seen).toEqual(Array.from({ length: graph.nodeCount }, (_, index) => index));
+  });
+
+  it("records a home box that the source reports as its extent", async () => {
+    const home = { minX: 0, minY: 0, maxX: 10, maxY: 20 };
+    const pyramid = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 6, home });
+    expect(pyramid.manifest.home).toEqual(home);
+    expect(await servedFrom(pyramid).source.extent()).toEqual(home);
+    const plain = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 6 });
+    expect(await servedFrom(plain).source.extent()).toEqual(plain.manifest.extent);
+    expect(() => buildTilePyramid(graph, { home: { minX: 1, minY: 0, maxX: 0, maxY: 1 } })).toThrow(/home/);
+  });
+});
+
+describe("withTileEdges", () => {
+  const tile = decodeTile(
+    encodeTile({
+      nodeCount: 3,
+      ids: Uint32Array.from([1, 2, 3]),
+      positions: new Float32Array(6),
+      lodRank: Uint32Array.from([0, 1, 2]),
+      edgeCount: 2,
+      edgeOwner: Uint32Array.from([0, 1]),
+      edgeOther: Uint32Array.from([9, 8]),
+    }),
+  );
+
+  it("appends overflow edges after the inline ones", () => {
+    const merged = withTileEdges(tile, {
+      edgeCount: 2,
+      edgeOwner: Uint32Array.from([1, 2]),
+      edgeOther: Uint32Array.from([7, 6]),
+    });
+    expect([...merged.edgeOwner]).toEqual([0, 1, 1, 2]);
+    expect([...merged.edgeOther]).toEqual([9, 8, 7, 6]);
+  });
+
+  it("refuses overflow edges whose owners start before the inline ones end", () => {
+    expect(() =>
+      withTileEdges(tile, { edgeCount: 1, edgeOwner: Uint32Array.from([0]), edgeOther: Uint32Array.from([5]) }),
+    ).toThrow(/owners start before/);
+  });
+});
+
+describe("gzip tile pyramids", () => {
+  const graph = laidOut(3000);
+  const pyramid = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 10, inlineEdges: 16 });
+
+  async function writtenTo(gzip: boolean) {
+    const dir = await mkdtemp(join(tmpdir(), "gpu-graph-tiles-"));
+    const result = await writeTilePyramid(pyramid, dir, { gzip });
+    return { dir, result };
+  }
+
+  /** A fetch over the folder, as a static host with no Content-Encoding
+   *  would serve it. */
+  function folderFetch(dir: string, requested: string[]): typeof fetch {
+    return (async (input: string | URL) => {
+      const path = new URL(String(input)).pathname.replace(/^\/tiles\//, "");
+      requested.push(path);
+      try {
+        return new Response(await readFile(join(dir, path)));
+      } catch {
+        return new Response(null, { status: 404 });
+      }
+    }) as typeof fetch;
+  }
+
+  it("writes .gz files, records the encoding, and the loader inflates them", async () => {
+    const { dir, result } = await writtenTo(true);
+    try {
+      const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+      expect(manifest.encoding).toBe("gzip");
+      const root = await readFile(join(dir, tilePath(0, 0, 0, "gzip")));
+      expect([root[0], root[1]]).toEqual([0x1f, 0x8b]);
+      const edgeFiles = result.levels.reduce((total, level) => total + level.edgeFiles, 0);
+      expect(edgeFiles).toBe(pyramid.manifest.edgeFiles.flat().length);
+      expect(result.files).toBe(pyramid.tiles.length + edgeFiles + 1);
+      expect(result.levels.map((level) => level.tiles)).toEqual(pyramid.manifest.tiles.map((codes) => codes.length));
+
+      const requested: string[] = [];
+      const source = await loadTiledWindowSource("http://cdn.test/tiles/manifest.json", {
+        fetch: folderFetch(dir, requested),
+      });
+      const memory = createInMemoryWindowSource(graph);
+      const extent = pyramid.manifest.extent;
+      const cx = (extent.minX + extent.maxX) / 2;
+      const cy = (extent.minY + extent.maxY) / 2;
+      const half = (extent.maxX - extent.minX) / 64;
+      const request = {
+        bounds: { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half },
+        maxNodes: 100_000,
+        maxEdges: 100_000,
+      };
+      const actual = await source.fetchWindow(request);
+      const expected = await memory.fetchWindow(request);
+      expect(requested.filter((path) => path !== "manifest.json").every((path) => path.endsWith(".gz"))).toBe(true);
+      expect(requested.some((path) => path.endsWith(".edges.ggtile.gz"))).toBe(true);
+      expect([...actual.ids]).toEqual([...expected.ids]);
+      expect(edgeSet(actual)).toEqual(edgeSet(expected));
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes plain files and no encoding without gzip", async () => {
+    const { dir, result } = await writtenTo(false);
+    try {
+      const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+      expect(manifest.encoding).toBeUndefined();
+      const root = await readFile(join(dir, tilePath(0, 0, 0)));
+      expect(decodeTile(root).nodeCount).toBe(64);
+      expect(result.levels[0].rawBytes).toBe(result.levels[0].writtenBytes);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("accepts tile bytes a host already inflated", async () => {
+    const inflated = await inflateGzip(gzipSync(pyramid.tiles[0].bytes));
+    expect(hexPrefix(inflated)).toBe(hexPrefix(pyramid.tiles[0].bytes));
+    expect(await inflateGzip(pyramid.tiles[0].bytes)).toEqual(pyramid.tiles[0].bytes);
+  });
+});
+
+function hexPrefix(bytes: Uint8Array): string {
+  return Buffer.from(bytes.subarray(0, 64)).toString("hex");
+}

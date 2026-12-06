@@ -7,6 +7,37 @@ change the API.
 
 ## Unreleased
 
+### Added
+
+- Static tile pyramids: `buildTilePyramid`, the `.ggtile` format, and
+  `loadTiledWindowSource` and `createTiledWindowSource`, which stream a
+  pyramid from any static host. Without `ids`, `buildTilePyramid` numbers
+  nodes by index.
+- The `gpu-graph-tiles` command, which cuts a `.ggraph` into a pyramid. Its
+  `--gzip` flag writes gzipped `.gz` tile files and records
+  `"encoding": "gzip"` in the manifest. The tiled loader inflates them in the
+  browser.
+- `writeTilePyramid(pyramid, dir, { gzip })` from the new Node-only entry
+  point `@lodge-labs/gpu-graph/node`, returning per-level stats.
+- An optional `home` box in the tile manifest, set with `buildTilePyramid`'s
+  `home` option. The tiled source's `extent()` returns it, so a viewer opens
+  on it.
+- `GpuGraph.fitBounds(bounds, { padding, insets })` frames a box in the part
+  of the canvas that UI does not cover. `fitViewState` takes the same
+  `padding` and `insets` options.
+- Overlays with `GpuGraph.setOverlay`: paths, points and labeled points drawn
+  in layout coordinates over whatever window is loaded.
+- `LABEL_TEXT_PROPS`, the text settings shared by every label layer.
+
+### Fixed
+
+- A `setView` call is no longer undone by the automatic first fit, whether it
+  came before the graph's extent arrived or while the canvas had no size yet.
+  `fit()`, `fitBounds()` and `setView()` now share one pending fit, applied
+  once at the canvas's real size.
+- `.ggtile` decoding now refuses edges whose owners are out of order, which
+  would otherwise drop edges silently.
+
 ### Changed
 
 - The npm description and keywords, and the README's opening line, now name

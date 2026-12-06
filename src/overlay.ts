@@ -10,7 +10,7 @@
 
 import { COORDINATE_SYSTEM } from "@deck.gl/core";
 import { PathLayer, ScatterplotLayer, TextLayer } from "@deck.gl/layers";
-import { LABEL_FONT_FAMILY, LABEL_LINE_HEIGHT } from "./labels.ts";
+import { LABEL_TEXT_PROPS } from "./labels.ts";
 
 export type OverlayColor = readonly [number, number, number, number];
 
@@ -48,6 +48,13 @@ const OVERLAY_RIM: OverlayColor = [7, 9, 16, 255];
 const DEFAULT_LABEL_COLOR: OverlayColor = [255, 255, 255, 255];
 const DEFAULT_LABEL_BACKGROUND: OverlayColor = [7, 9, 16, 235];
 
+/** A mutable copy of a color, or of ``fallback`` when it is unset, as
+ *  deck.gl's color accessors take. */
+function rgba(color: OverlayColor | undefined, fallback: OverlayColor): [number, number, number, number] {
+  const [r, g, b, a] = color ?? fallback;
+  return [r, g, b, a];
+}
+
 export function createOverlayLayers(overlay: GpuGraphOverlay) {
   const paths = overlay.paths ?? [];
   const points = overlay.points ?? [];
@@ -60,7 +67,7 @@ export function createOverlayLayers(overlay: GpuGraphOverlay) {
         data: paths as OverlayPath[],
         coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
         getPath: (path) => path.points.map(([x, y]) => [x, y, 0]) as never,
-        getColor: (path) => [...(path.color ?? DEFAULT_OVERLAY_COLOR)] as never,
+        getColor: (path) => rgba(path.color, DEFAULT_OVERLAY_COLOR),
         getWidth: (path) => path.widthPx ?? 3,
         widthUnits: "pixels",
         capRounded: true,
@@ -78,9 +85,9 @@ export function createOverlayLayers(overlay: GpuGraphOverlay) {
         getPosition: (point) => [point.x, point.y, 0],
         getRadius: (point) => point.radiusPx ?? 7,
         radiusUnits: "pixels",
-        getFillColor: (point) => [...(point.color ?? DEFAULT_OVERLAY_COLOR)] as never,
+        getFillColor: (point) => rgba(point.color, DEFAULT_OVERLAY_COLOR),
         stroked: true,
-        getLineColor: [...OVERLAY_RIM] as never,
+        getLineColor: rgba(undefined, OVERLAY_RIM),
         lineWidthUnits: "pixels",
         getLineWidth: 2,
         pickable: false,
@@ -95,23 +102,16 @@ export function createOverlayLayers(overlay: GpuGraphOverlay) {
         coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
         getPosition: (point) => [point.x, point.y, 0],
         getText: (point) => point.label ?? "",
-        getColor: (point) => [...(point.labelColor ?? DEFAULT_LABEL_COLOR)] as never,
+        getColor: (point) => rgba(point.labelColor, DEFAULT_LABEL_COLOR),
         getPixelOffset: (point) => [0, (point.radiusPx ?? 7) + 7],
         getSize: 14,
-        sizeUnits: "pixels",
-        fontFamily: LABEL_FONT_FAMILY,
-        lineHeight: LABEL_LINE_HEIGHT,
-        characterSet: "auto",
-        fontSettings: { sdf: true, fontSize: 64, buffer: 8, radius: 12, cutoff: 0.25 },
+        ...LABEL_TEXT_PROPS,
         background: true,
         backgroundPadding: [7, 4],
         backgroundBorderRadius: 5,
-        getBackgroundColor: (point) => [...(point.labelBackground ?? DEFAULT_LABEL_BACKGROUND)] as never,
-        getBorderColor: (point) => [...(point.color ?? DEFAULT_OVERLAY_COLOR)] as never,
+        getBackgroundColor: (point) => rgba(point.labelBackground, DEFAULT_LABEL_BACKGROUND),
+        getBorderColor: (point) => rgba(point.color, DEFAULT_OVERLAY_COLOR),
         getBorderWidth: 1,
-        getTextAnchor: "middle",
-        getAlignmentBaseline: "top",
-        billboard: false,
         pickable: false,
       }),
     );

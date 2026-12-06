@@ -116,6 +116,20 @@ export function compareLabelRank(a: LabelRank, b: LabelRank): number {
 export const LABEL_FONT_FAMILY = "Monaco, monospace";
 export const LABEL_LINE_HEIGHT = 1;
 
+/** TextLayer props every label layer shares: the face above, an SDF atlas
+ *  sized for crisp text at any zoom, glyphs added as new text needs them,
+ *  and text centred under its anchor, flat in screen space. */
+export const LABEL_TEXT_PROPS = {
+  fontFamily: LABEL_FONT_FAMILY,
+  lineHeight: LABEL_LINE_HEIGHT,
+  sizeUnits: "pixels",
+  characterSet: "auto",
+  fontSettings: { sdf: true, fontSize: 64, buffer: 8, radius: 12, cutoff: 0.25 },
+  getTextAnchor: "middle",
+  getAlignmentBaseline: "top",
+  billboard: false,
+} as const;
+
 /** Advance width of one narrow glyph, as a fraction of the font size. */
 const NARROW_ADVANCE_EM = 0.6;
 /** Advance for glyphs the family above has no coverage for. They fall back to a system

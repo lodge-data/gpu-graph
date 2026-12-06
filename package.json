@@ -45,10 +45,15 @@
       "types": "./dist/src/layout/index.d.ts",
       "import": "./dist/src/layout/index.js"
     },
+    "./node": {
+      "types": "./dist/src/node.d.ts",
+      "import": "./dist/src/node.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
-    "gpu-graph-layout": "dist/bin/gpu-graph-layout.js"
+    "gpu-graph-layout": "dist/bin/gpu-graph-layout.js",
+    "gpu-graph-tiles": "dist/bin/gpu-graph-tiles.js"
   },
   "files": [
     "dist",
