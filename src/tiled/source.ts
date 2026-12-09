@@ -26,7 +26,7 @@
  * allows.
  */
 
-import { boundsContain, type ViewportBounds } from "../bounds.ts";
+import type { ViewportBounds } from "../bounds.ts";
 import type { GraphWindow, GraphWindowRequest, GraphWindowSource } from "../streaming/source.ts";
 import {
   tileCode,
@@ -37,6 +37,7 @@ import {
   type TilePyramidManifest,
 } from "./build.ts";
 import { assertManifest, inflateGzip } from "./files.ts";
+import { boxTileOf, reachOf } from "./rankCut.ts";
 import { decodeTile, decodeTileEdges, withTileEdges, type GraphTile } from "./format.ts";
 
 export { inflateGzip } from "./files.ts";
@@ -295,57 +296,6 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     // a corrupt file must not turn the cut into NaN.
     const full = children.length > 0 && tile.nodeCount > 0;
     return { children, held: full ? tile.lodRank[tile.nodeCount - 1] : Infinity };
-  };
-
-  /** A loaded tile and its nodes inside the box, as tile-local indices in
-   *  ascending rank: a tile stores its nodes in rank order. */
-  interface BoxTile {
-    tile: GraphTile;
-    inBox: Uint32Array;
-  }
-
-  const boxTileOf = (tile: GraphTile, bounds: ViewportBounds): BoxTile => {
-    const inBox = new Uint32Array(tile.nodeCount);
-    let count = 0;
-    for (let local = 0; local < tile.nodeCount; local += 1) {
-      if (boundsContain(bounds, tile.positions[local * 2], tile.positions[local * 2 + 1])) inBox[count++] = local;
-    }
-    return { tile, inBox: inBox.subarray(0, count) };
-  };
-
-  /** How many of a box tile's nodes rank at or below ``rank``. */
-  const countThrough = ({ tile, inBox }: BoxTile, rank: number): number => {
-    let low = 0;
-    let high = inBox.length;
-    while (low < high) {
-      const middle = (low + high) >> 1;
-      if (tile.lodRank[inBox[middle]] <= rank) low = middle + 1;
-      else high = middle;
-    }
-    return low;
-  };
-
-  /** The rank of the box's node number ``budget + 1``, counting from the
-   *  most important: the first rank the budget cannot take. ``Infinity``
-   *  when every node fits. Found by bisecting on rank, as each tile's ranks
-   *  are already sorted. */
-  const reachOf = (boxTiles: BoxTile[], budget: number): number => {
-    let total = 0;
-    let high = 0;
-    for (const box of boxTiles) {
-      total += box.inBox.length;
-      if (box.inBox.length > 0) high = Math.max(high, box.tile.lodRank[box.inBox[box.inBox.length - 1]]);
-    }
-    if (total <= budget) return Infinity;
-    let low = 0;
-    while (low < high) {
-      const middle = Math.floor((low + high) / 2);
-      let count = 0;
-      for (const box of boxTiles) count += countThrough(box, middle);
-      if (count > budget) high = middle;
-      else low = middle + 1;
-    }
-    return low;
   };
 
   /** The box's tiles, the last rank its window takes, and whether it leaves
