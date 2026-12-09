@@ -17,13 +17,15 @@ change the API.
   before any are cut. Lines longer than 240 px fade with their length. An
   overview and a close view now carry about the same amount of line, where
   before a zoom band could be nearly empty or a solid wash.
-- With `edgeInk` on, `edgeLimitForZoom` defaults to no cap. Pass
-  `edgeInk: null` for the previous behavior.
+- `edgeLimitForZoom` is a plain cap and defaults to none. The ink share
+  replaces the zoom bands it used to apply.
+- `createEdgeLayer(scene, opacity)` takes an opacity in place of the two
+  position arrays, which no caller passed.
 - The tiled source loads its top levels whole (`anchorLevels`, default 2)
   and brings an anchor into the window when an edge from the box leads to
-  it. A close view now shows its nodes' edges to the important nodes they
-  depend on, which a layout puts far away. A window can hold more than
-  `maxNodes` nodes by those anchors.
+  it, while the window has room under `maxNodes`. A close view now shows its
+  nodes' edges to the important nodes they depend on, which a layout puts
+  far away.
 
 ### Added
 
@@ -33,8 +35,9 @@ change the API.
 
 ### Fixed
 
-- The tiled source no longer returns self-loops, matching the in-memory
-  source. They drew nothing and spent the edge budget.
+- Tile pyramids no longer store self-loops, and the tiled source skips the
+  ones older pyramids hold, matching the in-memory source. They drew nothing
+  and spent the edge budget.
 
 ## 0.2.0
 

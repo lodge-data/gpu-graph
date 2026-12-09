@@ -21,8 +21,8 @@ import type { ViewportBounds } from "./bounds.ts";
 import type { WindowScene } from "./scene.ts";
 
 /** How far past each side of the view an edge's end may be, as a share of the
- *  view's width or height, and still count as on screen. Covers the pan the
- *  streamer allows before it fetches the next window. */
+ *  view's width or height, and still count as on screen. The renderer
+ *  chooses edges again before a pan reaches it (``EDGE_VIEW_PAN_SHARE``). */
 export const EDGE_VIEW_MARGIN = 0.25;
 
 /** Default share of the canvas the drawn edge lines may cover. */
@@ -55,6 +55,9 @@ export interface EdgeViewOptions {
   limit: number;
   /** Lowest opacity a dense view is dimmed to before edges are cut. */
   minOpacity?: number;
+  /** The last choice for the same scene. When the same edges are chosen at
+   *  the same scale, its arrays are reused, so only the opacity changes. */
+  previous?: EdgeView | null;
 }
 
 export interface EdgeView {
@@ -63,22 +66,19 @@ export interface EdgeView {
   scene: WindowScene;
   /** Opacity for the edge layer. */
   opacity: number;
+  /** The scene this was chosen from, the drawn edges' indices in it, in draw
+   *  order, and the scale: what ``previous`` is matched on. */
+  source: WindowScene;
+  edges: Uint32Array;
+  pixelsPerUnit: number;
 }
 
-/** Length of the part of segment ``(x0, y0)-(x1, y1)`` inside ``box``
- *  (Liang-Barsky). */
-export function clippedLength(
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  box: ViewportBounds,
-): number {
+/** The share, 0 to 1, of segment ``(x0, y0)-(x1, y1)`` inside ``box``
+ *  (Liang-Barsky). Written out with no arrays or closures: it runs for every
+ *  edge a view takes. */
+function clippedFraction(x0: number, y0: number, x1: number, y1: number, box: ViewportBounds): number {
   const dx = x1 - x0;
   const dy = y1 - y0;
-  // The parameter range [enter, leave] of the segment that lies inside the
-  // box, narrowed one side at a time. Written out with no arrays or closures:
-  // this runs for every edge of a window each time the edges are chosen.
   let enter = 0;
   let leave = 1;
   let t: number;
@@ -102,11 +102,45 @@ export function clippedLength(
     t = Math.max(a, b);
     if (t < leave) leave = t;
   }
-  return enter < leave ? (leave - enter) * Math.sqrt(dx * dx + dy * dy) : 0;
+  return enter < leave ? leave - enter : 0;
+}
+
+/** Length of the part of segment ``(x0, y0)-(x1, y1)`` inside ``box``. */
+export function clippedLength(x0: number, y0: number, x1: number, y1: number, box: ViewportBounds): number {
+  return clippedFraction(x0, y0, x1, y1, box) * Math.hypot(x1 - x0, y1 - y0);
 }
 
 function inside(x: number, y: number, box: ViewportBounds): boolean {
   return x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY;
+}
+
+/** Scratch buffers, grown as needed and reused: choosing edges runs on every
+ *  window and camera step, and would otherwise allocate a few megabytes of
+ *  short-lived arrays each time. The function is synchronous, so one set is
+ *  enough. */
+let nearScratch = new Uint32Array(0);
+let keyScratch = new Uint16Array(0);
+let orderScratch = new Uint32Array(0);
+const counts = new Uint32Array(KEY_COUNT + 1);
+
+function ensureScratch(size: number): void {
+  if (nearScratch.length >= size) return;
+  const grown = Math.max(size, nearScratch.length * 2);
+  nearScratch = new Uint32Array(grown);
+  keyScratch = new Uint16Array(grown);
+  orderScratch = new Uint32Array(grown);
+}
+
+function fadeFor(lengthPx: number): number {
+  return Math.max(MIN_LONG_EDGE_FADE, Math.min(1, LONG_EDGE_PX / lengthPx));
+}
+
+function sameEdges(previous: EdgeView, order: Uint32Array, drawn: number): boolean {
+  if (previous.edges.length !== drawn) return false;
+  for (let index = 0; index < drawn; index += 1) {
+    if (previous.edges[index] !== order[index]) return false;
+  }
+  return true;
 }
 
 /** Choose and order the edges to draw for ``options.view``. */
@@ -123,45 +157,34 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   };
   const source = scene.edgeSourcePositions;
   const target = scene.edgeTargetPositions;
-  const total = scene.edgeWidths.length;
+  ensureScratch(scene.edgeWidths.length);
 
-  // Order the edges with an end near the view by tier, then by length class
-  // on screen, shortest first, with a counting sort. A line across the whole
-  // screen costs as much ink as dozens of short ones and says less about the
-  // nodes around it, so it comes last in its tier. Within a class, window
-  // order stands: sources send the most important edges first.
-  const keyOf = new Uint16Array(total);
-  const inkOf = new Float32Array(total);
-  const fadeOf = new Float32Array(total);
-  const counts = new Uint32Array(KEY_COUNT + 1);
-  const isNear = new Uint8Array(total);
-  for (let edge = 0; edge < total; edge += 1) {
+  // The edges with an end near the view, each keyed by tier, then by length
+  // class on screen, shortest first. A line across the whole screen costs as
+  // much ink as dozens of short ones and says less about the nodes around it,
+  // so it comes last in its tier.
+  counts.fill(0);
+  let candidates = 0;
+  for (let edge = 0; edge < scene.edgeWidths.length; edge += 1) {
     const s = edge * 3;
-    const x0 = source[s];
-    const y0 = source[s + 1];
-    const x1 = target[s];
-    const y1 = target[s + 1];
-    if (!inside(x0, y0, near) && !inside(x1, y1, near)) continue;
-    isNear[edge] = 1;
-    const lengthPx = Math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2) * pixelsPerUnit;
+    if (!inside(source[s], source[s + 1], near) && !inside(target[s], target[s + 1], near)) continue;
+    const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
     const lengthClass = Math.min(LENGTH_CLASSES - 1, Math.floor(Math.log2(1 + lengthPx / SHORT_EDGE_PX)));
     const key = scene.edgeTiers[edge] * LENGTH_CLASSES + lengthClass;
-    keyOf[edge] = key;
-    const fade = Math.max(MIN_LONG_EDGE_FADE, Math.min(1, LONG_EDGE_PX / lengthPx));
-    fadeOf[edge] = fade;
-    inkOf[edge] = clippedLength(x0, y0, x1, y1, view) * pixelsPerUnit * scene.edgeWidths[edge] * fade;
+    nearScratch[candidates] = edge;
+    keyScratch[candidates] = key;
+    candidates += 1;
     counts[key + 1] += 1;
   }
+  // Stable counting sort: within a key, window order stands, and sources
+  // send the most important edges first.
   for (let key = 0; key < KEY_COUNT; key += 1) counts[key + 1] += counts[key];
-  const candidates = counts[KEY_COUNT];
-  const order = new Uint32Array(candidates);
-  const cursor = counts.slice(0, KEY_COUNT);
-  for (let edge = 0; edge < total; edge += 1) {
-    if (isNear[edge]) order[cursor[keyOf[edge]]++] = edge;
+  for (let index = 0; index < candidates; index += 1) {
+    orderScratch[counts[keyScratch[index]]++] = nearScratch[index];
   }
 
   // Take edges in order until the lines would cover ``ink`` of the canvas,
-  // dimmed, at the lowest opacity.
+  // dimmed, at the lowest opacity. Ink is measured only for the edges taken.
   const canvasPixels =
     (view.maxX - view.minX) * (view.maxY - view.minY) * pixelsPerUnit * pixelsPerUnit;
   const inkTarget = options.ink === null ? Infinity : options.ink * canvasPixels;
@@ -170,32 +193,51 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   let drawn = 0;
   let covered = 0;
   for (; drawn < limit; drawn += 1) {
-    const pixels = inkOf[order[drawn]];
+    const s = orderScratch[drawn] * 3;
+    const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
+    const visible = clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view);
+    const pixels = visible * lengthPx * scene.edgeWidths[orderScratch[drawn]] * fadeFor(lengthPx);
     if (covered + pixels > ceiling) break;
     covered += pixels;
   }
   const opacity = covered > inkTarget ? Math.max(minOpacity, inkTarget / covered) : 1;
 
+  const previous = options.previous;
+  if (
+    previous &&
+    previous.source === scene &&
+    previous.pixelsPerUnit === pixelsPerUnit &&
+    sameEdges(previous, orderScratch, drawn)
+  ) {
+    return { ...previous, opacity };
+  }
+
+  const edges = orderScratch.slice(0, drawn);
   const edgeSourcePositions = new Float32Array(drawn * 3);
   const edgeTargetPositions = new Float32Array(drawn * 3);
   const edgeColors = new Uint8ClampedArray(drawn * 4);
   const edgeWidths = new Float32Array(drawn);
   const edgeTiers = new Uint8Array(drawn);
   for (let index = 0; index < drawn; index += 1) {
-    const edge = order[index];
+    const edge = edges[index];
+    const s = edge * 3;
     for (let axis = 0; axis < 3; axis += 1) {
-      edgeSourcePositions[index * 3 + axis] = source[edge * 3 + axis];
-      edgeTargetPositions[index * 3 + axis] = target[edge * 3 + axis];
+      edgeSourcePositions[index * 3 + axis] = source[s + axis];
+      edgeTargetPositions[index * 3 + axis] = target[s + axis];
     }
     for (let channel = 0; channel < 3; channel += 1) {
       edgeColors[index * 4 + channel] = scene.edgeColors[edge * 4 + channel];
     }
-    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeOf[edge];
+    const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
+    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthPx);
     edgeWidths[index] = scene.edgeWidths[edge];
     edgeTiers[index] = scene.edgeTiers[edge];
   }
   return {
     scene: { ...scene, edgeSourcePositions, edgeTargetPositions, edgeColors, edgeWidths, edgeTiers },
     opacity,
+    source: scene,
+    edges,
+    pixelsPerUnit,
   };
 }

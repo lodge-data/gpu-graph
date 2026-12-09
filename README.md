@@ -111,7 +111,7 @@ source's extent.
 | `directed` | `false` | Draw arrowheads, on small windows only. |
 | `edgeInk` | 0.22 | Share of the canvas the edge lines may cover. Only edges with an end on screen are drawn, lowest tier and shortest first, until they reach it, so every zoom carries about the same amount of line. Lines longer than 240 px fade. `null` draws every edge in the window. |
 | `edgeStyle` | none | `(window, a, b) => { tier, color } \| null`. Lower tiers are drawn first and kept when a view is busy. Default: one tier, tinted by the source node. |
-| `edgeLimitForZoom` | no cap | `(zoom) => number \| null`. Most edges drawn at a zoom level. With `edgeInk: null` it defaults to bands that thin edges far out. |
+| `edgeLimitForZoom` | no cap | `(zoom) => number \| null`. Most edges drawn at a zoom level. |
 | `onNodeClick`, `onNodeHover` | none | Receive a `GpuGraphNodeEvent` (`id`, `index`, `label`, `x`, `y`) or `null`. |
 | `onWindow` | none | Called with each drawn `GraphWindow` and the current stats. |
 | `onError` | `console.error` | Called when the WebGL device or a window request fails. |

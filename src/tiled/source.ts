@@ -24,6 +24,7 @@ import {
   tileEdgesPath,
   tileIndex,
   tilePath,
+  tileXY,
   type TilePyramidManifest,
 } from "./build.ts";
 import { decodeTile, decodeTileEdges, withTileEdges, type GraphTile } from "./format.ts";
@@ -44,8 +45,8 @@ export interface TiledWindowSourceOptions {
   detail?: number;
   /** Levels loaded whole for every window, 0 through this, so edges from
    *  the box to their most important ends can be drawn. An anchor such an
-   *  edge reaches joins the window, beyond ``maxNodes``. Default 2, at most
-   *  21 tiles. -1 turns it off. */
+   *  edge reaches joins the window while it has room under ``maxNodes``.
+   *  Default 2, at most 21 tiles. -1 turns it off. */
   anchorLevels?: number;
   /** Most decoded tiles kept. Default 384. */
   cacheTiles?: number;
@@ -279,25 +280,26 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
    *  ends are looked up in them, their own edges come with the box. */
   const anchorTiles: TileRef[] = [];
   for (let z = 0; z <= anchorLevels; z += 1) {
-    const side = 2 ** z;
     for (const code of manifest.tiles[z] ?? []) {
-      const x = Math.floor(code / side);
-      anchorTiles.push({ path: tilePath(z, x, code - x * side, encoding), edgesPath: null });
+      const { x, y } = tileXY(z, code);
+      anchorTiles.push({ path: tilePath(z, x, y, encoding), edgesPath: null });
     }
   }
 
-  /** Anchor nodes by id, built once the same anchor tiles are loaded. */
-  let anchorIndex: { tiles: GraphTile[]; byId: Map<number, { tile: GraphTile; local: number }> } | null = null;
+  /** Anchor nodes by id, as ``tile * 2^32 + local`` into ``tiles``: one
+   *  number per anchor rather than an object. Built once, and again only if
+   *  an anchor tile was evicted and loaded anew. */
+  let anchorIndex: { tiles: GraphTile[]; byId: Map<number, number> } | null = null;
   const anchorsById = (tiles: GraphTile[]) => {
     if (anchorIndex && anchorIndex.tiles.every((tile, index) => tile === tiles[index])) {
-      return anchorIndex.byId;
+      return anchorIndex;
     }
-    const byId = new Map<number, { tile: GraphTile; local: number }>();
-    for (const tile of tiles) {
-      for (let local = 0; local < tile.nodeCount; local += 1) byId.set(tile.ids[local], { tile, local });
-    }
+    const byId = new Map<number, number>();
+    tiles.forEach((tile, index) => {
+      for (let local = 0; local < tile.nodeCount; local += 1) byId.set(tile.ids[local], index * 2 ** 32 + local);
+    });
     anchorIndex = { tiles, byId };
-    return byId;
+    return anchorIndex;
   };
 
   /** True when a level deeper than ``level`` holds a tile overlapping the box,
@@ -322,7 +324,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       Promise.all(anchorTiles.map((ref) => nodeTile(ref, signal))),
     ]);
     if (signal?.aborted) throw abortError();
-    const anchorById = anchorsById(anchors);
+    const anchorIndexNow = anchorsById(anchors);
 
     // Candidates inside the box, ordered by global rank.
     const candidates: Array<{ tile: GraphTile; local: number; rank: number }> = [];
@@ -348,8 +350,8 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     }
 
     // Edges owned by a drawn node whose other end is drawn too, or is an
-    // anchor, which then joins the window. Most important owners first, so a
-    // tight edge budget keeps the hubs' edges.
+    // anchor, which then joins the window while the node budget allows. Most
+    // important owners first, so a tight edge budget keeps the hubs' edges.
     const edgeBudget = Math.max(0, Math.floor(maxEdges));
     const edgeOut: number[] = [];
     for (let index = 0; index < count && edgeOut.length < edgeBudget * 2; index += 1) {
@@ -357,14 +359,16 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       const starts = ownerStarts(tile);
       for (let edge = starts[local]; edge < starts[local + 1]; edge += 1) {
         const otherId = tile.edgeOther[edge];
-        // A self-loop draws nothing, so it would only spend the budget.
+        // A self-loop draws nothing. Pyramids built by an older gpu-graph
+        // still hold them.
         if (otherId === tile.ids[local]) continue;
         let other = windowIndexOfId.get(otherId);
         if (other === undefined) {
-          const anchor = anchorById.get(otherId);
-          if (!anchor) continue;
+          const anchor = anchorIndexNow.byId.get(otherId);
+          if (anchor === undefined || chosen.length >= budget) continue;
           other = chosen.length;
-          chosen.push(anchor);
+          const slot = Math.floor(anchor / 2 ** 32);
+          chosen.push({ tile: anchorIndexNow.tiles[slot], local: anchor - slot * 2 ** 32 });
           windowIndexOfId.set(otherId, other);
         }
         edgeOut.push(index, other);

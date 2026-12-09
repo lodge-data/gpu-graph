@@ -95,6 +95,13 @@ export function tileCode(level: number, x: number, y: number): number {
   return x * 2 ** level + y;
 }
 
+/** The tile x and y of a ``tileCode`` at ``level``. */
+export function tileXY(level: number, code: number): { x: number; y: number } {
+  const side = 2 ** level;
+  const x = Math.floor(code / side);
+  return { x, y: code - x * side };
+}
+
 /** Tile x or y of a coordinate at a level, clamped into the pyramid. */
 export function tileIndex(value: number, origin: number, size: number, level: number): number {
   const count = 2 ** level;
@@ -198,9 +205,12 @@ export function buildTilePyramid(
       : graph.lodRank[a] !== graph.lodRank[b]
         ? graph.lodRank[a] > graph.lodRank[b]
         : a > b;
+  // Self-loops draw nothing, so no tile stores them.
+  const isLoop = (edge: number) => graph.edges[edge * 2] === graph.edges[edge * 2 + 1];
   const edgeCounts = new Uint32Array(tileKeys.length + 1);
   const ownerOfEdge = new Uint32Array(graph.edgeCount);
   for (let edge = 0; edge < graph.edgeCount; edge += 1) {
+    if (isLoop(edge)) continue;
     const a = graph.edges[edge * 2];
     const b = graph.edges[edge * 2 + 1];
     const owner = loadsAfter(a, b) ? a : b;
@@ -211,7 +221,7 @@ export function buildTilePyramid(
   const cursor = edgeCounts.slice(0, tileKeys.length);
   const edgeSlots = new Uint32Array(graph.edgeCount);
   for (let edge = 0; edge < graph.edgeCount; edge += 1) {
-    edgeSlots[cursor[tileOf[ownerOfEdge[edge]]]++] = edge;
+    if (!isLoop(edge)) edgeSlots[cursor[tileOf[ownerOfEdge[edge]]]++] = edge;
   }
 
   // 4. Encode.
@@ -275,9 +285,7 @@ export function buildTilePyramid(
       edgeOwner: edgeOwner.subarray(0, inline),
       edgeOther: edgeOther.subarray(0, inline),
     });
-    const side = 2 ** level;
-    const x = Math.floor(code / side);
-    const y = code - x * side;
+    const { x, y } = tileXY(level, code);
     tiles.push({ level, x, y, bytes, edgeBytes });
     manifestTiles[level].push(code);
     if (edgeBytes) manifestEdgeFiles[level].push(code);

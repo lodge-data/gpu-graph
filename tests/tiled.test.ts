@@ -107,7 +107,7 @@ describe("tile pyramid", () => {
   const graph = laidOut(3000);
   const pyramid = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 10 });
 
-  it("puts every node in exactly one tile and every edge once", () => {
+  it("puts every node in exactly one tile and every edge but self-loops once", () => {
     const seen = new Set<number>();
     let edges = 0;
     for (const tile of pyramid.tiles) {
@@ -122,7 +122,13 @@ describe("tile pyramid", () => {
       edges += decoded.edgeCount;
     }
     expect(seen.size).toBe(graph.nodeCount);
-    expect(edges).toBe(graph.edgeCount);
+    // Self-loops draw nothing and are not stored.
+    let loops = 0;
+    for (let edge = 0; edge < graph.edgeCount; edge += 1) {
+      if (graph.edges[edge * 2] === graph.edges[edge * 2 + 1]) loops += 1;
+    }
+    expect(loops).toBeGreaterThan(0);
+    expect(edges).toBe(graph.edgeCount - loops);
   });
 
   it("fills level 0 with the most important nodes", () => {

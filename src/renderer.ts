@@ -23,7 +23,6 @@ import type {
   ViewStateChangeParameters,
 } from "@deck.gl/core";
 import {
-  gpuEdgeLodLimitForZoom,
   viewportBoundsFromState,
   type ViewportBounds,
 } from "./bounds.ts";
@@ -31,7 +30,7 @@ import { ClickTracker } from "./click.ts";
 import { DEFAULT_LABEL_COLOR } from "./colors.ts";
 import { createGraphDeck } from "./deck.ts";
 import { ARROW_BASE_EDGE_LIMIT, edgeArrowWorldLength } from "./edgeArrows.ts";
-import { DEFAULT_EDGE_INK, selectViewEdges, type EdgeView } from "./edgeView.ts";
+import { DEFAULT_EDGE_INK, EDGE_VIEW_MARGIN, selectViewEdges, type EdgeView } from "./edgeView.ts";
 import { NODE_PICKING_RADIUS_PX } from "./lasso.ts";
 import {
   declutterLabels,
@@ -103,16 +102,13 @@ export interface GpuGraphOptions {
    *  drawn, lowest ``edgeStyle`` tier first, until they reach this share; a
    *  view a little over it is dimmed before edges are cut. So an overview and
    *  a close view carry about the same amount of line. Default 0.22.
-   *  ``null`` turns this off and draws every edge in the window, capped by
-   *  ``edgeLimitForZoom``. */
+   *  ``null`` turns this off and draws every edge with an end on screen. */
   edgeInk?: number | null;
   /** Tier and color for each edge of a window. Lower tiers are drawn first,
    *  so they are what a busy view keeps. Default: one tier, each edge tinted
    *  with its source node's color. */
   edgeStyle?: EdgeStyleFn;
-  /** Most edges drawn at a zoom, or ``null`` for no cap. With ``edgeInk``
-   *  on, the default is no cap. With it off, the default thins edges by zoom
-   *  bands that assume a layout a few thousand units across. */
+  /** Most edges drawn at a zoom, or ``null`` for no cap. Default: no cap. */
   edgeLimitForZoom?: (zoom: number) => number | null;
   onNodeClick?: (node: GpuGraphNodeEvent | null) => void;
   onNodeHover?: (node: GpuGraphNodeEvent | null) => void;
@@ -172,8 +168,9 @@ const IDLE_GAP_MS = 250;
  *  without waiting for the next window. */
 const EDGE_VIEW_ZOOM_STEP = 0.35;
 /** Pan, as a share of the canvas, after which the drawn edges are chosen
- *  again. Below the margin ``selectViewEdges`` keeps around the view. */
-const EDGE_VIEW_PAN_SHARE = 0.2;
+ *  again: before the view reaches the edge of the margin they were chosen
+ *  with. */
+const EDGE_VIEW_PAN_SHARE = EDGE_VIEW_MARGIN * 0.8;
 
 /** The value at ``fraction`` of an ascending-sorted sample. */
 export function percentile(sorted: number[], fraction: number): number {
@@ -206,9 +203,6 @@ export class GpuGraph {
   /** Per-window label inputs, decoded once: candidate indices in rank
    *  order with their display text and measured box. */
   private labelCandidates: LabelCandidate[] = [];
-  /** Edge and arrow layers for one choice of edges, and the node layer for
-   *  one scene. Hover, label and edge changes reuse what did not change, so
-   *  its attributes are not uploaded again. */
   /** Scene and label inputs built for a window, kept for as long as the
    *  window object is (the streamer's tile cache holds it). Per instance,
    *  because the label inputs depend on this renderer's options. */
@@ -216,12 +210,16 @@ export class GpuGraph {
     GraphWindow,
     { scene: WindowScene; labelCandidates: LabelCandidate[] }
   >();
+  /** Edge and arrow layers for one choice of edges, and the node layer for
+   *  one scene. Hover, label and edge changes reuse what did not change, so
+   *  its attributes are not uploaded again. */
   private edgeLayers: { edgeView: EdgeView; layers: Layer[] } | null = null;
   private nodeLayer: { scene: WindowScene; layer: Layer } | null = null;
   /** The edges drawn for the current view, and the camera they were chosen
-   *  for. Rechosen for each window and when the camera moves well away. */
-  private edgeView: EdgeView | null = null;
-  private edgeViewCamera: ViewState | null = null;
+   *  for. Chosen again for each window and when the camera moves well away. */
+  private edges: { view: EdgeView; camera: ViewState } | null = null;
+  /** ``options.edgeInk`` with its default applied. */
+  private readonly edgeInk: number | null;
   private labels: GraphLabelDatum[] = [];
   private labelZoom = Number.NaN;
   private frameTimes: number[] = [];
@@ -243,8 +241,8 @@ export class GpuGraph {
 
   constructor(options: GpuGraphOptions) {
     this.options = options;
-    const inkOn = (options.edgeInk === undefined ? DEFAULT_EDGE_INK : options.edgeInk) !== null;
-    this.edgeLimitPolicy = options.edgeLimitForZoom ?? (inkOn ? () => null : gpuEdgeLodLimitForZoom);
+    this.edgeInk = options.edgeInk === undefined ? DEFAULT_EDGE_INK : options.edgeInk;
+    this.edgeLimitPolicy = options.edgeLimitForZoom ?? (() => null);
     if (!isWebglAvailable()) {
       throw new Error("gpu-graph: WebGL is not available in this browser.");
     }
@@ -361,8 +359,7 @@ export class GpuGraph {
     return this.frames;
   }
 
-  /** Replace the zoom-to-edge-budget policy; ``null`` draws every edge in
-   *  the window at every zoom. */
+  /** Replace the zoom-to-edge-cap policy. ``null`` removes the cap. */
   setEdgeLimitForZoom(policy: ((zoom: number) => number | null) | null): void {
     this.edgeLimitPolicy = policy ?? (() => null);
     this.chooseEdges();
@@ -491,7 +488,7 @@ export class GpuGraph {
   }
 
   private drawnEdgeCount(): number {
-    return this.edgeView?.scene.edgeWidths.length ?? 0;
+    return this.edges?.view.scene.edgeWidths.length ?? 0;
   }
 
   /** Choose the window's edges for the camera as it is now (see
@@ -499,26 +496,25 @@ export class GpuGraph {
   private chooseEdges(): void {
     const scene = this.scene;
     if (!scene || this.size.width <= 1 || this.size.height <= 1) {
-      this.edgeView = null;
-      this.edgeViewCamera = null;
+      this.edges = null;
       return;
     }
     const limit = this.edgeLimitPolicy(this.viewState.zoom);
-    const ink = this.options.edgeInk === undefined ? DEFAULT_EDGE_INK : this.options.edgeInk;
-    this.edgeView = selectViewEdges(scene, {
+    const view = selectViewEdges(scene, {
       view: viewportBoundsFromState(this.viewState, this.size),
       pixelsPerUnit: 2 ** this.viewState.zoom,
-      ink,
+      ink: this.edgeInk,
       limit: limit ?? scene.edgeWidths.length,
+      previous: this.edges?.view,
     });
-    this.edgeViewCamera = this.viewState;
+    this.edges = { view, camera: this.viewState };
   }
 
   /** True once the camera has zoomed or panned far enough from where the
    *  edges were chosen that they no longer fit the view. Windows arrive as
    *  the camera moves, so this only covers moves within one window. */
   private edgeViewStale(): boolean {
-    const camera = this.edgeViewCamera;
+    const camera = this.edges?.camera;
     if (!this.scene || !camera) return false;
     if (Math.abs(camera.zoom - this.viewState.zoom) > EDGE_VIEW_ZOOM_STEP) return true;
     const pixels = 2 ** this.viewState.zoom;
@@ -535,11 +531,19 @@ export class GpuGraph {
       return;
     }
     const scene = this.scene;
-    const edgeView = this.edgeView;
-    if (edgeView && this.edgeLayers?.edgeView !== edgeView) {
+    const edgeView = this.edges?.view ?? null;
+    if (!edgeView) {
+      this.edgeLayers = null;
+    } else if (this.edgeLayers?.edgeView !== edgeView) {
+      const previous = this.edgeLayers;
       const edges = edgeView.scene;
-      const layers: Layer[] = [createEdgeLayer(edges, undefined, undefined, edgeView.opacity)];
-      if (this.options.directed && this.drawnEdgeCount() <= ARROW_BASE_EDGE_LIMIT) {
+      // The same edges at a new opacity: clone the layers so their
+      // attributes are not uploaded again.
+      const layers: Layer[] =
+        previous && previous.edgeView.scene === edges
+          ? previous.layers.map((layer, index) => (index === 0 ? layer.clone({ opacity: edgeView.opacity }) : layer))
+          : [createEdgeLayer(edges, edgeView.opacity)];
+      if (layers.length === 1 && this.options.directed && edges.edgeWidths.length <= ARROW_BASE_EDGE_LIMIT) {
         layers.push(createEdgeArrowLayer(edges, this.arrowLength));
       }
       this.edgeLayers = { edgeView, layers };
@@ -547,10 +551,7 @@ export class GpuGraph {
     if (this.nodeLayer?.scene !== scene) {
       this.nodeLayer = { scene, layer: createNodeLayer(scene) };
     }
-    const layers: Layer[] = [
-      ...(edgeView && this.edgeLayers ? this.edgeLayers.layers : []),
-      this.nodeLayer.layer,
-    ];
+    const layers: Layer[] = [...(this.edgeLayers?.layers ?? []), this.nodeLayer.layer];
     const hovered = this.hovered;
     if (hovered !== null) {
       // The overlay resolves ids to indices; the hovered node is already an
