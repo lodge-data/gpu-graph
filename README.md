@@ -6,7 +6,14 @@
 
 Draw and explore million-node graphs in the browser at full frame rate.
 
-![A 1,000,000-node graph drawn by gpu-graph](docs/screenshot.png)
+[![The quantum exposure map: 915,530 npm and PyPI packages drawn with gpu-graph, zoomed and searched](docs/quantum-map.gif)](https://quantum.lodgelabs.ai)
+
+**See it live:** the [quantum exposure map](https://quantum.lodgelabs.ai) draws
+915,530 npm and PyPI packages and the dependency paths from each one to RSA or
+elliptic-curve code. Search a package such as
+[`request`](https://quantum.lodgelabs.ai/npm/request) and it streams in only the
+part of the graph you are looking at. It runs on a phone. Its source is in
+[`examples/quantum-exposure`](examples/quantum-exposure).
 
 gpu-graph is a WebGL graph visualization library for large networks, built on
 deck.gl. It does three things:
@@ -40,6 +47,8 @@ The browser draws only the part of the graph that fits on screen, picked by a
 rank that is the same everywhere, so zooming feels continuous and a graph of
 any size costs about the same per frame. The source of that window can be a
 file in memory or a query against your own database.
+
+![A 1,000,000-node graph drawn by gpu-graph](docs/screenshot.png)
 
 ## Install
 
@@ -429,6 +438,16 @@ npm run typecheck
 npm test
 npm run build
 ```
+
+## From Lodge
+
+gpu-graph is maintained by [Lodge](https://lodgelabs.ai/open-source), which
+runs it in production. Lodge's other open-source pieces are Python packages:
+
+- [`lodge-egress`](https://github.com/lodge-data/lodge-egress): SSRF-safe outbound HTTP
+- [`lodge-verbatim`](https://github.com/lodge-data/lodge-verbatim): prove a quoted passage is really in its source
+- [`lodge-mutation-gate`](https://github.com/lodge-data/lodge-mutation-gate): fail a PR whose new guard lines no test covers
+- [`lodge-linkage`](https://github.com/lodge-data/lodge-linkage): Fellegi-Sunter record linkage with an undecided band
 
 ## License
 
