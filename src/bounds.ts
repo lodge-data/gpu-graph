@@ -117,3 +117,8 @@ export function gpuEdgeLodLimitForZoom(zoom: number): number | null {
   if (zoom < 8.5) return MID_EDGE_LIMIT;
   return null;
 }
+
+/** True when point ``(x, y)`` is inside ``bounds``, edges included. */
+export function boundsContain(bounds: ViewportBounds, x: number, y: number): boolean {
+  return x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY;
+}

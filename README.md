@@ -109,7 +109,7 @@ source's extent.
 | `maxEdges` | 200,000 | Most edges drawn at once. |
 | `labels` | `true` | Draw decluttered labels for the most important nodes. |
 | `directed` | `false` | Draw arrowheads, on small windows only. |
-| `edgeInk` | 0.22 | Share of the canvas the edge lines may cover. Only edges with an end on screen are drawn, lowest tier and shortest first, until they reach it, so every zoom carries about the same amount of line. Lines longer than 240 px fade. `null` draws every edge in the window. |
+| `edgeInk` | 0.22 | Share of the canvas the edge lines may cover. Only edges with an end on screen are drawn, lowest tier and shortest first, until they reach it, so every zoom carries about the same amount of line. Lines longer than 240 px fade with their length, but only as far as the share needs: a sparse view, such as a close zoom where every line runs off screen, draws them unfaded. `null` draws every edge in the window. |
 | `edgeStyle` | none | `(window, a, b) => { tier, color } \| null`. Lower tiers are drawn first and kept when a view is busy. Default: one tier, tinted by the source node. |
 | `edgeLimitForZoom` | no cap | `(zoom) => number \| null`. Most edges drawn at a zoom level. |
 | `onNodeClick`, `onNodeHover` | none | Receive a `GpuGraphNodeEvent` (`id`, `index`, `label`, `x`, `y`) or `null`. |
@@ -247,6 +247,14 @@ From code:
   relative to it. Levels 0 through `anchorLevels` (default 2, `-1` for none)
   are loaded whole, and an edge from the box to one of their nodes brings
   that node into the window, so a close view shows where its edges lead.
+  Each window is cut at one rank: the box's nodes down to the deepest rank
+  every tile in it holds in full. A tile that filled up would otherwise show
+  its most important nodes next to a sparse tile showing all of its own,
+  with a hard line between them. Where a dense tile keeps that cut shallow,
+  its children inside the box are loaded too, up to three levels deeper, as
+  far as `maxNodes` allows and while the window's tiles fit in `cacheTiles`. A manifest is checked before its tile lists are
+  used: `maxLevel` from 0 to 24, and per level only distinct tile codes that
+  level can hold.
   `createTiledWindowSource({ manifest, loadTile, ... })` takes your own
   `loadTile(path, signal)`, which returns a file's bytes as stored. Paths
   carry the `.gz` suffix for a gzip pyramid, and the source inflates them.

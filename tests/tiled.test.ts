@@ -187,6 +187,98 @@ describe("tiled window source", () => {
     expect(window.labelAt?.(0)).toBe(`n${(window.ids[0] - 1_000_000) / 3}`);
   });
 
+  it("cuts every mid-zoom window at one rank, so no tile border shows as a change in density", async () => {
+    const rankOfId = (id: number) => graph.lodRank[(id - 1_000_000) / 3];
+    const half = (extent.maxX - extent.minX) / 5;
+    // Boxes over the dense center and the sparse rim, each spanning tiles
+    // that filled and tiles that did not.
+    const centers: Array<[number, number]> = [
+      [(extent.minX + extent.maxX) / 2, (extent.minY + extent.maxY) / 2],
+      [extent.minX + half, extent.minY + half],
+      [extent.maxX - half, (extent.minY + extent.maxY) / 2],
+    ];
+    for (const [cx, cy] of centers) {
+      const bounds = { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
+      for (const maxNodes of [40, 400, 100_000]) {
+        const { source } = servedFrom(pyramid, 1, -1);
+        const window = await source.fetchWindow({ bounds, maxNodes, maxEdges: 0 });
+        const inBox: number[] = [];
+        for (let node = 0; node < graph.nodeCount; node += 1) {
+          const x = graph.positions[node * 2];
+          const y = graph.positions[node * 2 + 1];
+          if (x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY) {
+            inBox.push(graph.lodRank[node]);
+          }
+        }
+        inBox.sort((a, b) => a - b);
+        // The window is exactly the box's top ranks: nothing skipped above
+        // its last node, whichever tile a node is stored in.
+        const ranks = [...window.ids].map(rankOfId);
+        expect(window.nodeCount).toBeGreaterThan(0);
+        expect(window.nodeCount).toBeLessThanOrEqual(maxNodes);
+        expect(ranks).toEqual(inBox.slice(0, window.nodeCount));
+        expect(window.hasMore).toBe(window.nodeCount < inBox.length);
+      }
+    }
+  });
+
+  it("deepens a window only while its tiles fit in the tile cache", async () => {
+    const bounds = { minX: extent.minX, minY: extent.minY, maxX: extent.maxX, maxY: extent.maxY };
+    const request = { bounds, maxNodes: 100_000, maxEdges: 0 };
+    const servedWith = (cacheTiles: number) => {
+      const { manifest } = pyramid;
+      const files = new Map(pyramid.tiles.map((tile) => [tilePath(tile.level, tile.x, tile.y), tile.bytes]));
+      const requested = new Set<string>();
+      const source = createTiledWindowSource({
+        manifest,
+        detail: 1,
+        anchorLevels: -1,
+        cacheTiles,
+        loadTile: async (path) => {
+          requested.add(path);
+          return files.get(path)?.slice().buffer ?? new ArrayBuffer(0);
+        },
+      });
+      return { source, requested };
+    };
+    const roomy = servedWith(100_000);
+    const deep = await roomy.source.fetchWindow(request);
+    const tight = servedWith(1);
+    const shallow = await tight.source.fetchWindow(request);
+    // Room in the cache lets the window load deeper tiles and take more.
+    expect(roomy.requested.size).toBeGreaterThan(tight.requested.size);
+    expect(deep.nodeCount).toBeGreaterThan(shallow.nodeCount);
+    // Either way the window is the box's top ranks.
+    const ranks = [...shallow.ids].map((id) => graph.lodRank[(id - 1_000_000) / 3]);
+    expect(ranks).toEqual(Array.from({ length: shallow.nodeCount }, (_, rank) => rank));
+  });
+
+  it("keeps the budget when a tile file holds no nodes", async () => {
+    const empty = encodeTile({
+      nodeCount: 0,
+      ids: new Uint32Array(0),
+      positions: new Float32Array(0),
+      lodRank: new Uint32Array(0),
+      edgeCount: 0,
+      edgeOwner: new Uint32Array(0),
+      edgeOther: new Uint32Array(0),
+    });
+    const files = new Map(pyramid.tiles.map((tile) => [tilePath(tile.level, tile.x, tile.y), tile.bytes]));
+    const source = createTiledWindowSource({
+      manifest: pyramid.manifest,
+      detail: 1,
+      anchorLevels: -1,
+      // This box is answered at level 1, so level 4 is the last a window
+      // deepens to. Its tiles are corrupt and empty.
+      loadTile: async (path) => (path.startsWith("4/") ? empty : files.get(path))!.slice().buffer,
+    });
+    // Read as holding nothing back, an empty tile cannot turn the cut into
+    // NaN, which would take every loaded node past the budget.
+    const window = await source.fetchWindow({ bounds: extent, maxNodes: 1500, maxEdges: 0 });
+    expect(window.nodeCount).toBe(1500);
+    expect(window.hasMore).toBe(true);
+  });
+
   it("brings in the anchors that edges from a small box lead to", async () => {
     const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };

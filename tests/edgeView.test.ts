@@ -118,6 +118,23 @@ describe("selectViewEdges", () => {
     expect(drawn.edgeColors[7]).toBe(Math.round(EDGE_TINT_ALPHA / 4));
   });
 
+  it("leaves long lines unfaded when the view has ink to spare, and fades them when it is crowded", () => {
+    // A close zoom: two lines from a node in view to nodes far off screen.
+    const points: Array<[number, number]> = [
+      [50, 50],
+      [50 + LONG_EDGE_PX * 4, 50],
+      [50, 50 + LONG_EDGE_PX * 4],
+    ];
+    const scene = buildWindowScene(windowOf(points, [[0, 1], [0, 2]]));
+    const sparse = selectViewEdges(scene, { ...unlimited, ink: 0.22 });
+    expect([sparse.scene.edgeColors[3], sparse.scene.edgeColors[7]]).toEqual([EDGE_TINT_ALPHA, EDGE_TINT_ALPHA]);
+
+    // The same lines with room for a fifth of their ink fade in full.
+    const visibleInk = 2 * 50 * scene.edgeWidths[0];
+    const crowded = selectViewEdges(scene, { ...unlimited, ink: visibleInk / 5 / (100 * 100) });
+    expect(crowded.scene.edgeColors[3]).toBe(Math.round(EDGE_TINT_ALPHA / 4));
+  });
+
   it("keeps the input scene's node arrays", () => {
     const scene = buildWindowScene(windowOf([[1, 1], [2, 2]], [[0, 1]]));
     const { scene: drawn } = selectViewEdges(scene, unlimited);
