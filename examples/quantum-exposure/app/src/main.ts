@@ -14,6 +14,7 @@ import {
   type Hit,
   type Meta,
 } from "./data.ts";
+import { exposureEdgeStyle } from "./edges.ts";
 import { flyTo, viewForBounds } from "./flight.ts";
 import { ecosystemLabel, packagePath, packageTitle, parsePackagePath, SPAM_REASON, spamTitle } from "./search-format.ts";
 import { loadSeeds, type Seed } from "./seeds.ts";
@@ -125,16 +126,6 @@ function renderSummary(data: Meta): void {
 
 // --- graph -----------------------------------------------------------------
 
-function edgePolicy(baseZoom: number) {
-  return (zoom: number): number | null => {
-    const depth = zoom - baseZoom;
-    if (depth < 1.5) return 4_000;
-    if (depth < 3) return 20_000;
-    if (depth < 4.5) return 80_000;
-    return null;
-  };
-}
-
 /** Screen pixels the panel covers on the left (desktop) or bottom (phone),
  *  so a framed view centers in the part of the canvas that is visible. */
 function obstruction(): { left: number; bottom: number } {
@@ -162,13 +153,16 @@ async function startGraph(): Promise<void> {
     source,
     maxNodes: phone ? 30_000 : 120_000,
     maxEdges: phone ? 30_000 : 160_000,
-    edgeLimitForZoom: edgePolicy(view.zoom),
+    edgeStyle: exposureEdgeStyle,
     onNodeClick: (node) => {
       if (node) void showNode(node.id, true);
     },
     onError: (error) => console.error(error),
   });
   graph.setView(view);
+  // Development only (Vite drops this branch from builds): lets a capture
+  // script put the camera at an exact view.
+  if (import.meta.env.DEV) Object.assign(window, { quantumGraph: graph });
 }
 
 /** The home bounds framed in the part of the canvas the panel leaves free. */

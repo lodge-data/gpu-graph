@@ -28,7 +28,7 @@ function laidOut(nodeCount: number): StaticGraph {
   };
 }
 
-function servedFrom(pyramid: ReturnType<typeof buildTilePyramid>, detail?: number) {
+function servedFrom(pyramid: ReturnType<typeof buildTilePyramid>, detail?: number, anchorLevels?: number) {
   const files = new Map<string, Uint8Array>();
   for (const tile of pyramid.tiles) {
     files.set(tilePath(tile.level, tile.x, tile.y), tile.bytes);
@@ -38,6 +38,7 @@ function servedFrom(pyramid: ReturnType<typeof buildTilePyramid>, detail?: numbe
   const source = createTiledWindowSource({
     manifest: pyramid.manifest,
     detail,
+    anchorLevels,
     loadTile: async (path) => {
       requested.push(path);
       const bytes = files.get(path);
@@ -106,7 +107,7 @@ describe("tile pyramid", () => {
   const graph = laidOut(3000);
   const pyramid = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 10 });
 
-  it("puts every node in exactly one tile and every edge once", () => {
+  it("puts every node in exactly one tile and every edge but self-loops once", () => {
     const seen = new Set<number>();
     let edges = 0;
     for (const tile of pyramid.tiles) {
@@ -121,7 +122,13 @@ describe("tile pyramid", () => {
       edges += decoded.edgeCount;
     }
     expect(seen.size).toBe(graph.nodeCount);
-    expect(edges).toBe(graph.edgeCount);
+    // Self-loops draw nothing and are not stored.
+    let loops = 0;
+    for (let edge = 0; edge < graph.edgeCount; edge += 1) {
+      if (graph.edges[edge * 2] === graph.edges[edge * 2 + 1]) loops += 1;
+    }
+    expect(loops).toBeGreaterThan(0);
+    expect(edges).toBe(graph.edgeCount - loops);
   });
 
   it("fills level 0 with the most important nodes", () => {
@@ -140,25 +147,35 @@ describe("tiled window source", () => {
   const graph = laidOut(3000);
   const pyramid = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 10 });
   const extent = pyramid.manifest.extent;
+  /** A box an eighth of the extent wide around the least important node:
+   *  answered at the deepest level, with nodes and edges in it. The
+   *  extent's center is empty. */
+  const smallBox = () => {
+    const last = graph.lodRank.indexOf(graph.nodeCount - 1);
+    const cx = graph.positions[last * 2];
+    const cy = graph.positions[last * 2 + 1];
+    const half = (extent.maxX - extent.minX) / 16;
+    return { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
+  };
 
   it("answers like the in-memory source once the box reaches the deepest level", async () => {
     const memory = createInMemoryWindowSource(graph);
-    const { source } = servedFrom(pyramid);
-    const cx = (extent.minX + extent.maxX) / 2;
-    const cy = (extent.minY + extent.maxY) / 2;
-    const half = (extent.maxX - extent.minX) / 64;
-    const bounds = { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
+    // Anchors off: the in-memory source has no edges leaving the box.
+    const { source } = servedFrom(pyramid, undefined, -1);
+    const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
     const expected = await memory.fetchWindow(request);
     const actual = await source.fetchWindow(request);
     expect(source.levelFor(bounds)).toBe(pyramid.manifest.maxLevel);
+    expect(expected.nodeCount).toBeGreaterThan(0);
+    expect(expected.edgeCount).toBeGreaterThan(0);
     expect([...actual.ids]).toEqual([...expected.ids]);
     expect(edgeSet(actual)).toEqual(edgeSet(expected));
     expect(actual.hasMore).toBe(false);
   });
 
   it("serves the top-ranked nodes of a zoomed-out box from coarse tiles only", async () => {
-    const { source, requested } = servedFrom(pyramid, 1);
+    const { source, requested } = servedFrom(pyramid, 1, 0);
     const { originX, originY, size } = pyramid.manifest;
     const root = { minX: originX, minY: originY, maxX: originX + size, maxY: originY + size };
     const window = await source.fetchWindow({ bounds: root, maxNodes: 50, maxEdges: 1000 });
@@ -168,6 +185,46 @@ describe("tiled window source", () => {
     const ranks = [...window.ids].map((id) => graph.lodRank[(id - 1_000_000) / 3]);
     expect(ranks).toEqual(Array.from({ length: 50 }, (_, rank) => rank));
     expect(window.labelAt?.(0)).toBe(`n${(window.ids[0] - 1_000_000) / 3}`);
+  });
+
+  it("brings in the anchors that edges from a small box lead to", async () => {
+    const bounds = smallBox();
+    const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
+    const boxOnly = await servedFrom(pyramid, undefined, -1).source.fetchWindow(request);
+    const anchored = await servedFrom(pyramid).source.fetchWindow(request);
+
+    // The box's nodes come first and are unchanged.
+    expect([...anchored.ids.subarray(0, boxOnly.nodeCount)]).toEqual([...boxOnly.ids]);
+    const extra = anchored.nodeCount - boxOnly.nodeCount;
+    expect(extra).toBeGreaterThan(0);
+
+    // Every node added is outside the box, an anchor of levels 0 to 2, and
+    // reached by an edge from a box node.
+    const anchorIds = new Set<number>();
+    for (const tile of pyramid.tiles) {
+      if (tile.level > 2) continue;
+      for (const id of decodeTile(tile.bytes).ids) anchorIds.add(id);
+    }
+    const reached = new Set<number>();
+    for (let edge = 0; edge < anchored.edgeCount; edge += 1) {
+      const a = anchored.edges[edge * 2];
+      const b = anchored.edges[edge * 2 + 1];
+      if (a < boxOnly.nodeCount && b >= boxOnly.nodeCount) reached.add(b);
+      if (b < boxOnly.nodeCount && a >= boxOnly.nodeCount) reached.add(a);
+    }
+    for (let index = boxOnly.nodeCount; index < anchored.nodeCount; index += 1) {
+      const x = anchored.positions[index * 2];
+      const y = anchored.positions[index * 2 + 1];
+      expect(x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY).toBe(true);
+      expect(anchorIds.has(anchored.ids[index])).toBe(true);
+      expect(reached.has(index)).toBe(true);
+    }
+
+    // Every edge is a real edge of the graph, and the box-only edges remain.
+    const real = edgeSet({ ids: graph.ids, edges: graph.edges, edgeCount: graph.edgeCount });
+    const anchoredEdges = edgeSet(anchored);
+    for (const edge of anchoredEdges) expect(real.has(edge)).toBe(true);
+    for (const edge of edgeSet(boxOnly)) expect(anchoredEdges.has(edge)).toBe(true);
   });
 
   it("keeps coarse tiles small and loads their edge files only when zoomed in", async () => {
@@ -182,11 +239,8 @@ describe("tiled window source", () => {
 
     // Deep inside, every edge among the drawn nodes is back.
     const memory = createInMemoryWindowSource(graph);
-    const near = servedFrom(split);
-    const cx = (extent.minX + extent.maxX) / 2;
-    const cy = (extent.minY + extent.maxY) / 2;
-    const half = (extent.maxX - extent.minX) / 64;
-    const bounds = { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
+    const near = servedFrom(split, undefined, -1);
+    const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
     const expected = await memory.fetchWindow(request);
     const actual = await near.source.fetchWindow(request);
@@ -251,6 +305,22 @@ describe("tile pyramid manifest options", () => {
     const plain = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 6 });
     expect(await servedFrom(plain).source.extent()).toEqual(plain.manifest.extent);
     expect(() => buildTilePyramid(graph, { home: { minX: 1, minY: 0, maxX: 0, maxY: 1 } })).toThrow(/home/);
+  });
+
+  it("refuses a manifest whose tile lists name tiles a level cannot hold", () => {
+    const { manifest } = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 6 });
+    const loadTile = async () => new ArrayBuffer(0);
+    const open = (patch: Partial<typeof manifest>) =>
+      createTiledWindowSource({ manifest: { ...manifest, ...patch }, loadTile });
+    expect(() => open({})).not.toThrow();
+    const level2 = (codes: number[]) => manifest.tiles.map((list, level) => (level === 2 ? codes : list));
+    expect(() => open({ tiles: level2([16]) })).toThrow(/tiles\[2\]/);
+    expect(() => open({ tiles: level2([1, 1]) })).toThrow(/repeated/);
+    expect(() => open({ tiles: level2([0.5]) })).toThrow(/invalid/);
+    expect(() => open({ tiles: level2(Array.from({ length: 17 }, (_, i) => i)) })).toThrow(/at most 16/);
+    expect(() => open({ tiles: manifest.tiles.slice(0, -1) })).toThrow(/levels/);
+    expect(() => open({ maxLevel: 1.5 })).toThrow(/maxLevel/);
+    expect(() => open({ edgeFiles: manifest.edgeFiles.map(() => [-1]) })).toThrow(/edgeFiles\[0\]/);
   });
 });
 

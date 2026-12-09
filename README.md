@@ -109,7 +109,9 @@ source's extent.
 | `maxEdges` | 200,000 | Most edges drawn at once. |
 | `labels` | `true` | Draw decluttered labels for the most important nodes. |
 | `directed` | `false` | Draw arrowheads, on small windows only. |
-| `edgeLimitForZoom` | thins far out | `(zoom) => number \| null`. Edges drawn at a zoom level, `null` for all. |
+| `edgeInk` | 0.22 | Share of the canvas the edge lines may cover. Only edges with an end on screen are drawn, lowest tier and shortest first, until they reach it, so every zoom carries about the same amount of line. Lines longer than 240 px fade. `null` draws every edge in the window. |
+| `edgeStyle` | none | `(window, a, b) => { tier, color } \| null`. Lower tiers are drawn first and kept when a view is busy. Default: one tier, tinted by the source node. |
+| `edgeLimitForZoom` | no cap | `(zoom) => number \| null`. Most edges drawn at a zoom level. |
 | `onNodeClick`, `onNodeHover` | none | Receive a `GpuGraphNodeEvent` (`id`, `index`, `label`, `x`, `y`) or `null`. |
 | `onWindow` | none | Called with each drawn `GraphWindow` and the current stats. |
 | `onError` | `console.error` | Called when the WebGL device or a window request fails. |
@@ -241,7 +243,10 @@ From code:
   per-level stats: `{ levels: [{ level, tiles, edgeFiles, rawBytes,
   writtenBytes, largestFile }], files, writtenBytes }`.
 - `loadTiledWindowSource(manifestUrl, { fetch?, detail?, cacheTiles?,
-  edgeFileLevels? })` fetches the manifest and loads tiles relative to it.
+  edgeFileLevels?, anchorLevels? })` fetches the manifest and loads tiles
+  relative to it. Levels 0 through `anchorLevels` (default 2, `-1` for none)
+  are loaded whole, and an edge from the box to one of their nodes brings
+  that node into the window, so a close view shows where its edges lead.
   `createTiledWindowSource({ manifest, loadTile, ... })` takes your own
   `loadTile(path, signal)`, which returns a file's bytes as stored. Paths
   carry the `.gz` suffix for a gzip pyramid, and the source inflates them.

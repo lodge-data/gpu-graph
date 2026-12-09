@@ -33,6 +33,21 @@ describe("buildWindowScene", () => {
     expect([...scene.edgeSourcePositions.subarray(3, 6)]).toEqual([10, 0, 0]);
   });
 
+  it("takes each edge's tier and color from edgeStyle, and the default without one", () => {
+    const scene = buildWindowScene(triangle(), {
+      edgeStyle: (window, a, b) =>
+        window.categories?.[a] === 2 || window.categories?.[b] === 2
+          ? { tier: 3, color: [9, 8, 7, 6] }
+          : null,
+    });
+    expect([...scene.edgeTiers]).toEqual([0, 3, 3]);
+    expect([...scene.edgeColors.subarray(4, 8)]).toEqual([9, 8, 7, 6]);
+    expect([...scene.edgeColors.subarray(0, 4)]).toEqual([
+      ...GRAPH_PALETTE[0].slice(0, 3),
+      EDGE_TINT_ALPHA,
+    ]);
+  });
+
   it("keeps explicit colors and radii over the defaults", () => {
     const window = triangle();
     window.colors = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);

@@ -49,8 +49,10 @@ export interface GraphWindowSource {
    *  graph. */
   extent(): Promise<ViewportBounds | null>;
   /** The ``maxNodes`` lowest-``lodRank`` nodes inside ``bounds`` and the edges
-   *  among them, at most ``maxEdges``. Must reject with an ``AbortError`` when
-   *  ``signal`` aborts. */
+   *  among them, at most ``maxEdges``. A source may spend part of
+   *  ``maxNodes`` on nodes outside ``bounds`` that edges from inside lead to,
+   *  as the tiled source does with its anchors. Must reject with an
+   *  ``AbortError`` when ``signal`` aborts. */
   fetchWindow(request: GraphWindowRequest): Promise<GraphWindow>;
 }
 

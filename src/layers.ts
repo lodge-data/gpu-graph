@@ -161,18 +161,15 @@ export function createNodeLayer(
   });
 }
 
-export function createEdgeLayer(
-  scene: GpuGraphScene,
-  edgeSourcePositions = scene.edgeSourcePositions,
-  edgeTargetPositions = scene.edgeTargetPositions,
-) {
+export function createEdgeLayer(scene: GpuGraphScene, opacity = 1) {
   return new LineLayer({
     id: EDGE_LAYER_ID,
+    opacity,
     data: binaryLayerData({
       length: scene.edgeWidths.length,
       attributes: {
-        getSourcePosition: { value: edgeSourcePositions, size: 3 },
-        getTargetPosition: { value: edgeTargetPositions, size: 3 },
+        getSourcePosition: { value: scene.edgeSourcePositions, size: 3 },
+        getTargetPosition: { value: scene.edgeTargetPositions, size: 3 },
         getColor: { value: scene.edgeColors, size: 4 },
         getWidth: { value: scene.edgeWidths, size: 1 },
       },

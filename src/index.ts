@@ -11,6 +11,7 @@ export * from "./bounds.ts";
 export * from "./colors.ts";
 export * from "./deck.ts";
 export * from "./edgeArrows.ts";
+export * from "./edgeView.ts";
 export * from "./fit.ts";
 export * from "./format.ts";
 export * from "./labels.ts";

@@ -44,13 +44,31 @@ export interface WindowScene extends GpuGraphScene {
   nodeIds: Uint32Array;
   /** Connections per node within the window, for label priority. */
   nodeDegree: Uint32Array;
+  /** Each edge's tier from ``edgeStyle``, 0 without one. Lower tiers are
+   *  drawn first when the edges on screen are cut to a budget. */
+  edgeTiers: Uint8Array;
 }
+
+/** How one edge of a window is drawn. */
+export interface EdgeStyle {
+  /** 0 to 255. Lower tiers are drawn first and are the last cut when the
+   *  view has more edges than it can show. */
+  tier: number;
+  /** RGBA, 0 to 255 each. */
+  color: readonly [number, number, number, number];
+}
+
+/** Style an edge between window nodes ``a`` and ``b`` (indices into the
+ *  window). ``null`` keeps the default: tier 0, tinted with ``a``'s color. */
+export type EdgeStyleFn = (window: GraphWindow, a: number, b: number) => EdgeStyle | null;
 
 export interface BuildWindowSceneOptions {
   /** RGBA used for a node with no color and no category. */
   defaultNodeColor?: [number, number, number, number];
   /** Category index to RGBA. Defaults to the built-in categorical palette. */
   palette?: ReadonlyArray<[number, number, number, number]>;
+  /** Tier and color per edge. Default: tier 0, the source node's tint. */
+  edgeStyle?: EdgeStyleFn;
 }
 
 /** World radius for a node with no explicit radius, from its degree. Square
@@ -130,6 +148,8 @@ export function buildWindowScene(
   const edgeTargetPositions = new Float32Array(window.edgeCount * 3);
   const edgeColors = new Uint8ClampedArray(window.edgeCount * 4);
   const edgeWidths = new Float32Array(window.edgeCount);
+  const edgeTiers = new Uint8Array(window.edgeCount);
+  const edgeStyle = options.edgeStyle;
   let drawn = 0;
   for (let edge = 0; edge < window.edgeCount; edge += 1) {
     const source = window.edges[edge * 2];
@@ -139,10 +159,16 @@ export function buildWindowScene(
     edgeSourcePositions[drawn * 3 + 1] = nodePositions[source * 3 + 1];
     edgeTargetPositions[drawn * 3] = nodePositions[target * 3];
     edgeTargetPositions[drawn * 3 + 1] = nodePositions[target * 3 + 1];
-    edgeColors[drawn * 4] = nodeFillColors[source * 4];
-    edgeColors[drawn * 4 + 1] = nodeFillColors[source * 4 + 1];
-    edgeColors[drawn * 4 + 2] = nodeFillColors[source * 4 + 2];
-    edgeColors[drawn * 4 + 3] = EDGE_TINT_ALPHA;
+    const style = edgeStyle?.(window, source, target) ?? null;
+    if (style) {
+      colorToBuffer(edgeColors, drawn * 4, style.color);
+      edgeTiers[drawn] = Math.min(255, Math.max(0, Math.round(style.tier)));
+    } else {
+      edgeColors[drawn * 4] = nodeFillColors[source * 4];
+      edgeColors[drawn * 4 + 1] = nodeFillColors[source * 4 + 1];
+      edgeColors[drawn * 4 + 2] = nodeFillColors[source * 4 + 2];
+      edgeColors[drawn * 4 + 3] = EDGE_TINT_ALPHA;
+    }
     edgeWidths[drawn] = EDGE_WIDTH_PX;
     drawn += 1;
   }
@@ -160,5 +186,6 @@ export function buildWindowScene(
     edgeTargetPositions: edgeTargetPositions.subarray(0, drawn * 3),
     edgeColors: edgeColors.subarray(0, drawn * 4),
     edgeWidths: edgeWidths.subarray(0, drawn),
+    edgeTiers: edgeTiers.subarray(0, drawn),
   };
 }

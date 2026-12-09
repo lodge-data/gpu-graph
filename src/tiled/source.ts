@@ -7,6 +7,13 @@
  * level above it, and answers with the lowest-ranked nodes inside the box and
  * the edges among them. Tiles are cached and shared between windows, and a
  * tile already being fetched is never fetched twice.
+ *
+ * The top few levels, the anchor levels, are loaded whole whatever the box.
+ * They hold the most important nodes, which is where most edges lead: an
+ * obscure package depends on a popular one, and a layout puts the popular
+ * one in the core, far from its dependents. An edge from a node in the box to
+ * an anchor outside it brings the anchor into the window, so a close view
+ * still shows where its nodes' edges go.
  */
 
 import type { ViewportBounds } from "../bounds.ts";
@@ -17,6 +24,7 @@ import {
   tileEdgesPath,
   tileIndex,
   tilePath,
+  tileXY,
   type TilePyramidManifest,
 } from "./build.ts";
 import { decodeTile, decodeTileEdges, withTileEdges, type GraphTile } from "./format.ts";
@@ -35,6 +43,11 @@ export interface TiledWindowSourceOptions {
   /** How many tiles of the chosen level should span the requested box's
    *  shorter side. Higher loads finer tiles sooner. Default 3. */
   detail?: number;
+  /** Levels loaded whole for every window, 0 through this, so edges from
+   *  the box to their most important ends can be drawn. An anchor such an
+   *  edge reaches joins the window while it has room under ``maxNodes``.
+   *  Default 2, at most 21 tiles. -1 turns it off. */
+  anchorLevels?: number;
   /** Most decoded tiles kept. Default 384. */
   cacheTiles?: number;
 }
@@ -101,6 +114,38 @@ function assertManifest(manifest: TilePyramidManifest): void {
     throw new RangeError(`Unsupported tile encoding ${JSON.stringify(manifest.encoding)}.`);
   }
   if (manifest.home) assertBounds("Tile manifest home", manifest.home);
+  const { maxLevel } = manifest;
+  if (!Number.isInteger(maxLevel) || maxLevel < 0 || maxLevel > MAX_TILE_LEVEL) {
+    throw new RangeError(`Tile manifest maxLevel must be an integer from 0 to ${MAX_TILE_LEVEL}.`);
+  }
+  assertTileCodes("tiles", manifest.tiles, maxLevel);
+  assertTileCodes("edgeFiles", manifest.edgeFiles, maxLevel);
+}
+
+/** The deepest level ``buildTilePyramid`` writes. */
+const MAX_TILE_LEVEL = 24;
+
+/** Throws unless ``lists`` holds, per level up to ``maxLevel``, distinct
+ *  integer tile codes inside that level. Codes become tile URLs, and the
+ *  anchor levels are fetched whole, so a manifest must not be able to name
+ *  more tiles than a level has. */
+function assertTileCodes(name: string, lists: unknown, maxLevel: number): void {
+  if (!Array.isArray(lists) || lists.length !== maxLevel + 1) {
+    throw new RangeError(`Tile manifest ${name} must list ${maxLevel + 1} levels.`);
+  }
+  lists.forEach((codes: unknown, level) => {
+    const count = 4 ** level;
+    if (!Array.isArray(codes) || codes.length > count) {
+      throw new RangeError(`Tile manifest ${name}[${level}] must list at most ${count} tiles.`);
+    }
+    const seen = new Set<number>();
+    for (const code of codes) {
+      if (!Number.isInteger(code) || code < 0 || code >= count || seen.has(code)) {
+        throw new RangeError(`Tile manifest ${name}[${level}] has an invalid or repeated tile code.`);
+      }
+      seen.add(code);
+    }
+  });
 }
 
 /** First edge slot of each tile-local owner, so a node's edges are a range.
@@ -128,6 +173,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   const detail = options.detail ?? 3;
   const cacheLimit = options.cacheTiles ?? 384;
   const edgeFileLevels = options.edgeFileLevels ?? 2;
+  const anchorLevels = Math.min(manifest.maxLevel, options.anchorLevels ?? 2);
   const occupied = manifest.tiles.map((codes) => new Set(codes));
   const withEdgeFile = manifest.edgeFiles.map((codes) => new Set(codes));
   const cache = new Map<string, GraphTile>();
@@ -262,6 +308,32 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     return refs;
   };
 
+  /** Every occupied tile of the anchor levels, with node files only: edge
+   *  ends are looked up in them, their own edges come with the box. */
+  const anchorTiles: TileRef[] = [];
+  for (let z = 0; z <= anchorLevels; z += 1) {
+    for (const code of manifest.tiles[z] ?? []) {
+      const { x, y } = tileXY(z, code);
+      anchorTiles.push({ path: tilePath(z, x, y, encoding), edgesPath: null });
+    }
+  }
+
+  /** Anchor nodes by id, as ``tile * 2^32 + local`` into ``tiles``: one
+   *  number per anchor rather than an object. Built once, and again only if
+   *  an anchor tile was evicted and loaded anew. */
+  let anchorIndex: { tiles: GraphTile[]; byId: Map<number, number> } | null = null;
+  const anchorsById = (tiles: GraphTile[]) => {
+    if (anchorIndex && anchorIndex.tiles.every((tile, index) => tile === tiles[index])) {
+      return anchorIndex;
+    }
+    const byId = new Map<number, number>();
+    tiles.forEach((tile, index) => {
+      for (let local = 0; local < tile.nodeCount; local += 1) byId.set(tile.ids[local], index * 2 ** 32 + local);
+    });
+    anchorIndex = { tiles, byId };
+    return anchorIndex;
+  };
+
   /** True when a level deeper than ``level`` holds a tile overlapping the box,
    *  i.e. zooming in would show nodes this window leaves out. */
   const deeperOverlaps = (bounds: ViewportBounds, level: number): boolean => {
@@ -279,8 +351,12 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   const fetchWindow = async ({ bounds, maxNodes, maxEdges, signal }: GraphWindowRequest): Promise<GraphWindow> => {
     if (signal?.aborted) throw abortError();
     const level = levelFor(bounds);
-    const tiles = await Promise.all(tilesFor(bounds, level).map((ref) => fullTile(ref, signal)));
+    const [tiles, anchors] = await Promise.all([
+      Promise.all(tilesFor(bounds, level).map((ref) => fullTile(ref, signal))),
+      Promise.all(anchorTiles.map((ref) => nodeTile(ref, signal))),
+    ]);
     if (signal?.aborted) throw abortError();
+    const anchorIndexNow = anchorsById(anchors);
 
     // Candidates inside the box, ordered by global rank.
     const candidates: Array<{ tile: GraphTile; local: number; rank: number }> = [];
@@ -297,18 +373,51 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     const count = Math.min(budget, candidates.length);
     const hasMore = candidates.length > budget || deeperOverlaps(bounds, level);
 
-    const ids = new Uint32Array(count);
-    const positions = new Float32Array(count * 2);
-    const anyTile = tiles[0];
-    const radii = anyTile?.radii ? new Float32Array(count) : undefined;
-    const colors = anyTile?.colors ? new Uint8ClampedArray(count * 4) : undefined;
-    const categories = anyTile?.categories ? new Uint16Array(count) : undefined;
+    // The drawn nodes: the box's first, then the anchors that its edges reach.
+    const chosen: Array<{ tile: GraphTile; local: number }> = candidates.slice(0, count);
     const windowIndexOfId = new Map<number, number>();
     for (let index = 0; index < count; index += 1) {
-      const { tile, local } = candidates[index];
-      const id = tile.ids[local];
-      ids[index] = id;
-      windowIndexOfId.set(id, index);
+      const { tile, local } = chosen[index];
+      windowIndexOfId.set(tile.ids[local], index);
+    }
+
+    // Edges owned by a drawn node whose other end is drawn too, or is an
+    // anchor, which then joins the window while the node budget allows. Most
+    // important owners first, so a tight edge budget keeps the hubs' edges.
+    const edgeBudget = Math.max(0, Math.floor(maxEdges));
+    const edgeOut: number[] = [];
+    for (let index = 0; index < count && edgeOut.length < edgeBudget * 2; index += 1) {
+      const { tile, local } = chosen[index];
+      const starts = ownerStarts(tile);
+      for (let edge = starts[local]; edge < starts[local + 1]; edge += 1) {
+        const otherId = tile.edgeOther[edge];
+        // A self-loop draws nothing. Pyramids built by an older gpu-graph
+        // still hold them.
+        if (otherId === tile.ids[local]) continue;
+        let other = windowIndexOfId.get(otherId);
+        if (other === undefined) {
+          const anchor = anchorIndexNow.byId.get(otherId);
+          if (anchor === undefined || chosen.length >= budget) continue;
+          other = chosen.length;
+          const slot = Math.floor(anchor / 2 ** 32);
+          chosen.push({ tile: anchorIndexNow.tiles[slot], local: anchor - slot * 2 ** 32 });
+          windowIndexOfId.set(otherId, other);
+        }
+        edgeOut.push(index, other);
+        if (edgeOut.length >= edgeBudget * 2) break;
+      }
+    }
+
+    const total = chosen.length;
+    const ids = new Uint32Array(total);
+    const positions = new Float32Array(total * 2);
+    const anyTile = tiles[0] ?? anchors[0];
+    const radii = anyTile?.radii ? new Float32Array(total) : undefined;
+    const colors = anyTile?.colors ? new Uint8ClampedArray(total * 4) : undefined;
+    const categories = anyTile?.categories ? new Uint16Array(total) : undefined;
+    for (let index = 0; index < total; index += 1) {
+      const { tile, local } = chosen[index];
+      ids[index] = tile.ids[local];
       positions[index * 2] = tile.positions[local * 2];
       positions[index * 2 + 1] = tile.positions[local * 2 + 1];
       if (radii && tile.radii) radii[index] = tile.radii[local];
@@ -316,23 +425,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       if (categories && tile.categories) categories[index] = tile.categories[local];
     }
 
-    // Edges owned by a drawn node whose other end is drawn too, most
-    // important owners first so a tight edge budget keeps the hubs' edges.
-    const edgeBudget = Math.max(0, Math.floor(maxEdges));
-    const edgeOut: number[] = [];
-    for (let index = 0; index < count && edgeOut.length < edgeBudget * 2; index += 1) {
-      const { tile, local } = candidates[index];
-      const starts = ownerStarts(tile);
-      for (let edge = starts[local]; edge < starts[local + 1]; edge += 1) {
-        const other = windowIndexOfId.get(tile.edgeOther[edge]);
-        if (other === undefined) continue;
-        edgeOut.push(index, other);
-        if (edgeOut.length >= edgeBudget * 2) break;
-      }
-    }
-
-    // The window is cached by the renderer, so keep only the drawn slice.
-    const chosen = candidates.slice(0, count);
+    // The window is cached by the renderer, so it keeps only what is drawn.
     const labelAt = anyTile?.labelAt
       ? (index: number) => {
           const candidate = chosen[index];
@@ -340,7 +433,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
         }
       : undefined;
     return {
-      nodeCount: count,
+      nodeCount: total,
       ids,
       positions,
       radii,
