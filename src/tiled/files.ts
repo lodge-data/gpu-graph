@@ -5,6 +5,9 @@
 
 import { assertBounds, type TilePyramidManifest } from "./build.ts";
 
+/** The deepest level ``buildTilePyramid`` writes. */
+const MAX_TILE_LEVEL = 24;
+
 const GZIP_MAGIC_0 = 0x1f;
 const GZIP_MAGIC_1 = 0x8b;
 
@@ -42,9 +45,6 @@ export function assertManifest(manifest: TilePyramidManifest): void {
   assertTileCodes("tiles", manifest.tiles, maxLevel);
   assertTileCodes("edgeFiles", manifest.edgeFiles, maxLevel);
 }
-
-/** The deepest level ``buildTilePyramid`` writes. */
-const MAX_TILE_LEVEL = 24;
 
 /** Throws unless ``lists`` holds, per level up to ``maxLevel``, distinct
  *  integer tile codes inside that level. Codes become tile URLs, and the

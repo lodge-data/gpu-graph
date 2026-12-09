@@ -19,7 +19,7 @@
  * off screen, has ink to spare, and its lines keep their full color.
  */
 
-import type { ViewportBounds } from "./bounds.ts";
+import { boundsContain, type ViewportBounds } from "./bounds.ts";
 import type { WindowScene } from "./scene.ts";
 
 /** How far past each side of the view an edge's end may be, as a share of the
@@ -116,10 +116,6 @@ export function clippedLength(x0: number, y0: number, x1: number, y1: number, bo
   return clippedFraction(x0, y0, x1, y1, box) * Math.hypot(x1 - x0, y1 - y0);
 }
 
-function inside(x: number, y: number, box: ViewportBounds): boolean {
-  return x >= box.minX && x <= box.maxX && y >= box.minY && y <= box.maxY;
-}
-
 /** Scratch buffers, grown as needed and reused: choosing edges runs on every
  *  window and camera step, and would otherwise allocate a few megabytes of
  *  short-lived arrays each time. The function is synchronous, so one set is
@@ -127,6 +123,10 @@ function inside(x: number, y: number, box: ViewportBounds): boolean {
 let nearScratch = new Uint32Array(0);
 let keyScratch = new Uint16Array(0);
 let orderScratch = new Uint32Array(0);
+/** Per edge, by its index in the scene: length on screen, and the ink of its
+ *  part in view before any fade. */
+let lengthScratch = new Float32Array(0);
+let inkScratch = new Float32Array(0);
 const counts = new Uint32Array(KEY_COUNT + 1);
 
 function ensureScratch(size: number): void {
@@ -135,21 +135,22 @@ function ensureScratch(size: number): void {
   nearScratch = new Uint32Array(grown);
   keyScratch = new Uint16Array(grown);
   orderScratch = new Uint32Array(grown);
+  lengthScratch = new Float32Array(grown);
+  inkScratch = new Float32Array(grown);
 }
 
 const FADE_FLOOR_STEPS = 16;
 
-/** The fade floor for a share of ink to spare, in steps of 1/16: 1 at or
- *  above 1, and 0 where ``MIN_LONG_EDGE_FADE`` binds anyway. */
+/** The least fade for a share of ink to spare, in steps of 1/16, from
+ *  ``MIN_LONG_EDGE_FADE`` to 1. */
 function steppedFloor(share: number): number {
   if (share >= 1) return 1;
-  if (share <= MIN_LONG_EDGE_FADE) return 0;
-  return Math.floor(share * FADE_FLOOR_STEPS) / FADE_FLOOR_STEPS;
+  return Math.max(MIN_LONG_EDGE_FADE, Math.floor(share * FADE_FLOOR_STEPS) / FADE_FLOOR_STEPS);
 }
 
 /** A line's fade by its length on screen, never below ``floor``. */
 function fadeFor(lengthPx: number, floor: number): number {
-  return Math.max(floor, MIN_LONG_EDGE_FADE, Math.min(1, LONG_EDGE_PX / lengthPx));
+  return Math.max(floor, Math.min(1, LONG_EDGE_PX / lengthPx));
 }
 
 function sameEdges(previous: EdgeView, order: Uint32Array, drawn: number): boolean {
@@ -175,6 +176,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   const source = scene.edgeSourcePositions;
   const target = scene.edgeTargetPositions;
   ensureScratch(scene.edgeWidths.length);
+  const budgeted = options.ink !== null;
 
   // The edges with an end near the view, each keyed by tier, then by length
   // class on screen, shortest first. A line across the whole screen costs as
@@ -185,10 +187,15 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   let unfadedInk = 0;
   for (let edge = 0; edge < scene.edgeWidths.length; edge += 1) {
     const s = edge * 3;
-    if (!inside(source[s], source[s + 1], near) && !inside(target[s], target[s + 1], near)) continue;
+    if (!boundsContain(near, source[s], source[s + 1]) && !boundsContain(near, target[s], target[s + 1])) continue;
     const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
-    const visible = clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view);
-    unfadedInk += visible * lengthPx * scene.edgeWidths[edge];
+    // Ink only counts against a budget: without one, skip the clipping.
+    const ink = budgeted
+      ? clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view) * lengthPx * scene.edgeWidths[edge]
+      : 0;
+    lengthScratch[edge] = lengthPx;
+    inkScratch[edge] = ink;
+    unfadedInk += ink;
     const lengthClass = Math.min(LENGTH_CLASSES - 1, Math.floor(Math.log2(1 + lengthPx / SHORT_EDGE_PX)));
     const key = scene.edgeTiers[edge] * LENGTH_CLASSES + lengthClass;
     nearScratch[candidates] = edge;
@@ -204,7 +211,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   }
 
   // Take edges in order until the lines would cover ``ink`` of the canvas,
-  // dimmed, at the lowest opacity. Ink is measured only for the edges taken.
+  // dimmed, at the lowest opacity.
   const canvasPixels =
     (view.maxX - view.minX) * (view.maxY - view.minY) * pixelsPerUnit * pixelsPerUnit;
   const inkTarget = options.ink === null ? Infinity : options.ink * canvasPixels;
@@ -213,15 +220,13 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   // candidate fits unfaded, in full when they would take five times the ink.
   // Without a budget they always fade in full. Stepped, so a small camera
   // move that keeps the same edges can reuse the previous choice.
-  const fadeFloor = options.ink === null ? 0 : steppedFloor(inkTarget / Math.max(unfadedInk, 1e-9));
+  const fadeFloor = budgeted ? steppedFloor(inkTarget / Math.max(unfadedInk, 1e-9)) : MIN_LONG_EDGE_FADE;
   const limit = Math.max(0, Math.min(Math.floor(options.limit), candidates));
   let drawn = 0;
   let covered = 0;
   for (; drawn < limit; drawn += 1) {
-    const s = orderScratch[drawn] * 3;
-    const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
-    const visible = clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view);
-    const pixels = visible * lengthPx * scene.edgeWidths[orderScratch[drawn]] * fadeFor(lengthPx, fadeFloor);
+    const edge = orderScratch[drawn];
+    const pixels = inkScratch[edge] * fadeFor(lengthScratch[edge], fadeFloor);
     if (covered + pixels > ceiling) break;
     covered += pixels;
   }
@@ -254,8 +259,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
     for (let channel = 0; channel < 3; channel += 1) {
       edgeColors[index * 4 + channel] = scene.edgeColors[edge * 4 + channel];
     }
-    const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
-    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthPx, fadeFloor);
+    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthScratch[edge], fadeFloor);
     edgeWidths[index] = scene.edgeWidths[edge];
     edgeTiers[index] = scene.edgeTiers[edge];
   }

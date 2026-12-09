@@ -26,7 +26,7 @@
  * allows.
  */
 
-import type { ViewportBounds } from "../bounds.ts";
+import { boundsContain, type ViewportBounds } from "../bounds.ts";
 import type { GraphWindow, GraphWindowRequest, GraphWindowSource } from "../streaming/source.ts";
 import {
   tileCode,
@@ -244,8 +244,9 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     y1: tileIndex(bounds.maxY, manifest.originY, manifest.size, z),
   });
 
-  const tileRef = (z: number, x: number, y: number, level: number): TileRef => {
-    const edges = level - z >= edgeFileLevels && withEdgeFile[z]?.has(tileCode(z, x, y));
+  /** Tile ``z/x/y``, with its edge file when ``withEdges`` and it has one. */
+  const tileRef = (z: number, x: number, y: number, withEdges: boolean): TileRef => {
+    const edges = withEdges && withEdgeFile[z]?.has(tileCode(z, x, y));
     return {
       z,
       x,
@@ -261,7 +262,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       const { x0, x1, y0, y1 } = tileRange(bounds, z);
       for (let x = x0; x <= x1; x += 1) {
         for (let y = y0; y <= y1; y += 1) {
-          if (occupied[z]?.has(tileCode(z, x, y))) refs.push(tileRef(z, x, y, level));
+          if (occupied[z]?.has(tileCode(z, x, y))) refs.push(tileRef(z, x, y, level - z >= edgeFileLevels));
         }
       }
     }
@@ -277,63 +278,99 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     for (let x = ref.x * 2; x <= ref.x * 2 + 1; x += 1) {
       for (let y = ref.y * 2; y <= ref.y * 2 + 1; y += 1) {
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        if (occupied[z]?.has(tileCode(z, x, y))) children.push(tileRef(z, x, y, z));
+        if (occupied[z]?.has(tileCode(z, x, y))) children.push(tileRef(z, x, y, false));
       }
     }
     return children;
   };
 
-  /** The deepest rank tile ``ref`` holds every node of inside ``bounds``.
-   *  Nodes go to the coarsest tile with room, most important first, so once
-   *  a tile is full the rest of its square goes deeper: it holds everything
-   *  down to its last node's rank. With no deeper tile inside the box, it
-   *  holds everything there. */
-  const heldThrough = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds): number =>
-    childrenIn(ref, bounds).length > 0 ? tile.lodRank[tile.nodeCount - 1] : Infinity;
-
-  /** The ranks of the nodes inside ``bounds``, ascending. */
-  const ranksIn = (tiles: GraphTile[], bounds: ViewportBounds): Uint32Array => {
-    let total = 0;
-    for (const tile of tiles) total += tile.nodeCount;
-    const ranks = new Uint32Array(total);
-    let count = 0;
-    for (const tile of tiles) {
-      for (let local = 0; local < tile.nodeCount; local += 1) {
-        const x = tile.positions[local * 2];
-        const y = tile.positions[local * 2 + 1];
-        if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) continue;
-        ranks[count++] = tile.lodRank[local];
-      }
-    }
-    return ranks.subarray(0, count).sort();
+  /** A deepest loaded tile of the box, its children inside the box, and the
+   *  deepest rank it holds every node of there. Nodes go to the coarsest
+   *  tile with room, most important first, so once a tile is full the rest
+   *  of its square goes deeper: it holds everything down to its last node's
+   *  rank. With no deeper tile inside the box, it holds everything there. */
+  const leafOf = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds) => {
+    const children = childrenIn(ref, bounds);
+    return { children, held: children.length > 0 ? tile.lodRank[tile.nodeCount - 1] : Infinity };
   };
 
-  /** The box's tiles and the rank its window is cut at. Starts from the
-   *  tiles at ``level`` and their ancestors. While the cut is shallower than
-   *  ``budget`` nodes would reach, the tiles that hold it there are replaced
-   *  by their children inside the box, for at most ``REFINE_LEVELS`` levels. */
+  /** A loaded tile and its nodes inside the box, as tile-local indices in
+   *  ascending rank: a tile stores its nodes in rank order. */
+  interface BoxTile {
+    tile: GraphTile;
+    inBox: Uint32Array;
+  }
+
+  const boxTileOf = (tile: GraphTile, bounds: ViewportBounds): BoxTile => {
+    const inBox = new Uint32Array(tile.nodeCount);
+    let count = 0;
+    for (let local = 0; local < tile.nodeCount; local += 1) {
+      if (boundsContain(bounds, tile.positions[local * 2], tile.positions[local * 2 + 1])) inBox[count++] = local;
+    }
+    return { tile, inBox: inBox.subarray(0, count) };
+  };
+
+  /** How many of a box tile's nodes rank at or below ``rank``. */
+  const countThrough = ({ tile, inBox }: BoxTile, rank: number): number => {
+    let low = 0;
+    let high = inBox.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (tile.lodRank[inBox[middle]] <= rank) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+
+  /** The rank of the box's node number ``budget + 1``, counting from the
+   *  most important: the first rank the budget cannot take. ``Infinity``
+   *  when every node fits. Found by bisecting on rank, as each tile's ranks
+   *  are already sorted. */
+  const reachOf = (boxTiles: BoxTile[], budget: number): number => {
+    let total = 0;
+    let high = 0;
+    for (const box of boxTiles) {
+      total += box.inBox.length;
+      if (box.inBox.length > 0) high = Math.max(high, box.tile.lodRank[box.inBox[box.inBox.length - 1]]);
+    }
+    if (total <= budget) return Infinity;
+    let low = 0;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      let count = 0;
+      for (const box of boxTiles) count += countThrough(box, middle);
+      if (count > budget) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+
+  /** The box's tiles, the last rank its window takes, and whether it leaves
+   *  nodes out. Starts from the tiles at ``level`` and their ancestors.
+   *  While the cut is shallower than ``budget`` nodes would reach, the tiles
+   *  that hold it there are replaced by their children inside the box, for
+   *  at most ``REFINE_LEVELS`` levels. */
   const loadBox = async (bounds: ViewportBounds, level: number, budget: number, signal: AbortSignal | undefined) => {
     const refs = tilesFor(bounds, level);
     const tiles = await Promise.all(refs.map((ref) => fullTile(ref, signal)));
-    let leaves = refs.map((ref, index) => ({ ref, tile: tiles[index] })).filter(({ ref }) => ref.z === level);
-    let cut = Infinity;
+    const boxTiles = tiles.map((tile) => boxTileOf(tile, bounds));
+    let leaves = refs.flatMap((ref, index) => (ref.z === level ? [leafOf(ref, tiles[index], bounds)] : []));
     for (let round = 0; ; round += 1) {
       if (signal?.aborted) throw abortError();
-      cut = Math.min(Infinity, ...leaves.map(({ ref, tile }) => heldThrough(ref, tile, bounds)));
-      if (cut === Infinity || round === REFINE_LEVELS) break;
-      const ranks = ranksIn(tiles, bounds);
-      const reach = ranks.length > budget ? ranks[budget] : Infinity;
-      const deepen = new Set(leaves.filter(({ ref, tile }) => heldThrough(ref, tile, bounds) < reach));
-      if (deepen.size === 0) break;
-      const childRefs = [...deepen].flatMap(({ ref }) => childrenIn(ref, bounds));
+      let cut = Infinity;
+      for (const leaf of leaves) cut = Math.min(cut, leaf.held);
+      const reach = reachOf(boxTiles, budget);
+      if (cut >= reach || round === REFINE_LEVELS) {
+        // A finite cut means a tile in the box left nodes to deeper tiles:
+        // an occupied deeper tile always has an occupied parent.
+        return { boxTiles, lastRank: Math.min(cut, reach - 1), hasMore: cut !== Infinity || reach !== Infinity };
+      }
+      const kept = leaves.filter((leaf) => leaf.held >= reach);
+      const childRefs = leaves.filter((leaf) => leaf.held < reach).flatMap((leaf) => leaf.children);
       const children = await Promise.all(childRefs.map((ref) => fullTile(ref, signal)));
-      tiles.push(...children);
-      leaves = [
-        ...leaves.filter((leaf) => !deepen.has(leaf)),
-        ...childRefs.map((ref, index) => ({ ref, tile: children[index] })),
-      ];
+      boxTiles.push(...children.map((tile) => boxTileOf(tile, bounds)));
+      leaves = [...kept, ...childRefs.map((ref, index) => leafOf(ref, children[index], bounds))];
     }
-    return { tiles, cut };
   };
 
   /** Every occupied tile of the anchor levels, with node files only: edge
@@ -342,7 +379,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   for (let z = 0; z <= anchorLevels; z += 1) {
     for (const code of manifest.tiles[z] ?? []) {
       const { x, y } = tileXY(z, code);
-      anchorTiles.push({ z, x, y, path: tilePath(z, x, y, encoding), edgesPath: null });
+      anchorTiles.push(tileRef(z, x, y, false));
     }
   }
 
@@ -366,29 +403,25 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     if (signal?.aborted) throw abortError();
     const level = levelFor(bounds);
     const budget = Math.max(0, Math.floor(maxNodes));
-    const [{ tiles, cut }, anchors] = await Promise.all([
+    const [{ boxTiles, lastRank, hasMore }, anchors] = await Promise.all([
       loadBox(bounds, level, budget, signal),
       Promise.all(anchorTiles.map((ref) => nodeTile(ref, signal))),
     ]);
     if (signal?.aborted) throw abortError();
     const anchorIndexNow = anchorsById(anchors);
 
-    // Candidates inside the box down to the cut, ordered by global rank.
+    // The box's nodes down to the last rank taken, by global rank. Each
+    // tile's are already in rank order, so each stops at the first past it.
     const candidates: Array<{ tile: GraphTile; local: number; rank: number }> = [];
-    for (const tile of tiles) {
-      for (let local = 0; local < tile.nodeCount; local += 1) {
-        const x = tile.positions[local * 2];
-        const y = tile.positions[local * 2 + 1];
-        if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) continue;
+    for (const { tile, inBox } of boxTiles) {
+      for (const local of inBox) {
         const rank = tile.lodRank[local];
-        if (rank <= cut) candidates.push({ tile, local, rank });
+        if (rank > lastRank) break;
+        candidates.push({ tile, local, rank });
       }
     }
     candidates.sort((a, b) => a.rank - b.rank);
-    const count = Math.min(budget, candidates.length);
-    // A finite cut means a tile in the box left nodes to deeper tiles: an
-    // occupied deeper tile always has an occupied parent.
-    const hasMore = cut !== Infinity || candidates.length > budget;
+    const count = candidates.length;
 
     // The drawn nodes: the box's first, then the anchors that its edges reach.
     const chosen: Array<{ tile: GraphTile; local: number }> = candidates.slice(0, count);
@@ -428,7 +461,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     const total = chosen.length;
     const ids = new Uint32Array(total);
     const positions = new Float32Array(total * 2);
-    const anyTile = tiles[0] ?? anchors[0];
+    const anyTile = boxTiles[0]?.tile ?? anchors[0];
     const radii = anyTile?.radii ? new Float32Array(total) : undefined;
     const colors = anyTile?.colors ? new Uint8ClampedArray(total * 4) : undefined;
     const categories = anyTile?.categories ? new Uint16Array(total) : undefined;
