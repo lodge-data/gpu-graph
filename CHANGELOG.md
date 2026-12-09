@@ -31,7 +31,8 @@ change the API.
   color instead of nearly invisible.
 - The tiled source cuts each window at one rank, the deepest every tile in
   the box holds in full, and loads a dense tile's children (up to three
-  levels deeper, within `maxNodes`) where it would keep that cut shallow.
+  levels deeper, within `maxNodes` and `cacheTiles`) where it would keep that
+  cut shallow.
   Before, a full tile showed only its most important nodes next to a sparse
   tile that showed all of its own, so tile borders showed as hard lines with
   dense nodes on one side and none on the other.

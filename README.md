@@ -252,7 +252,7 @@ From code:
   its most important nodes next to a sparse tile showing all of its own,
   with a hard line between them. Where a dense tile keeps that cut shallow,
   its children inside the box are loaded too, up to three levels deeper, as
-  far as `maxNodes` allows. A manifest is checked before its tile lists are
+  far as `maxNodes` allows and while the window's tiles fit in `cacheTiles`. A manifest is checked before its tile lists are
   used: `maxLevel` from 0 to 24, and per level only distinct tile codes that
   level can hold.
   `createTiledWindowSource({ manifest, loadTile, ... })` takes your own

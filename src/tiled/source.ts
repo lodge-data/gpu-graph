@@ -291,7 +291,10 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
    *  rank. With no deeper tile inside the box, it holds everything there. */
   const leafOf = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds) => {
     const children = childrenIn(ref, bounds);
-    return { children, held: children.length > 0 ? tile.lodRank[tile.nodeCount - 1] : Infinity };
+    // A tile with no nodes holds nothing back. Builders never write one, but
+    // a corrupt file must not turn the cut into NaN.
+    const full = children.length > 0 && tile.nodeCount > 0;
+    return { children, held: full ? tile.lodRank[tile.nodeCount - 1] : Infinity };
   };
 
   /** A loaded tile and its nodes inside the box, as tile-local indices in
@@ -349,7 +352,8 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
    *  nodes out. Starts from the tiles at ``level`` and their ancestors.
    *  While the cut is shallower than ``budget`` nodes would reach, the tiles
    *  that hold it there are replaced by their children inside the box, for
-   *  at most ``REFINE_LEVELS`` levels. */
+   *  at most ``REFINE_LEVELS`` levels and while the box's tiles and the
+   *  anchors still fit in the tile cache. */
   const loadBox = async (bounds: ViewportBounds, level: number, budget: number, signal: AbortSignal | undefined) => {
     const refs = tilesFor(bounds, level);
     const tiles = await Promise.all(refs.map((ref) => fullTile(ref, signal)));
@@ -360,13 +364,15 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       let cut = Infinity;
       for (const leaf of leaves) cut = Math.min(cut, leaf.held);
       const reach = reachOf(boxTiles, budget);
-      if (cut >= reach || round === REFINE_LEVELS) {
+      const deepen = leaves.filter((leaf) => leaf.held < reach);
+      const childRefs = deepen.flatMap((leaf) => leaf.children);
+      const fits = boxTiles.length + childRefs.length + anchorTiles.length <= cacheLimit;
+      if (cut >= reach || round === REFINE_LEVELS || !fits) {
         // A finite cut means a tile in the box left nodes to deeper tiles:
         // an occupied deeper tile always has an occupied parent.
         return { boxTiles, lastRank: Math.min(cut, reach - 1), hasMore: cut !== Infinity || reach !== Infinity };
       }
       const kept = leaves.filter((leaf) => leaf.held >= reach);
-      const childRefs = leaves.filter((leaf) => leaf.held < reach).flatMap((leaf) => leaf.children);
       const children = await Promise.all(childRefs.map((ref) => fullTile(ref, signal)));
       boxTiles.push(...children.map((tile) => boxTileOf(tile, bounds)));
       leaves = [...kept, ...childRefs.map((ref, index) => leafOf(ref, children[index], bounds))];
