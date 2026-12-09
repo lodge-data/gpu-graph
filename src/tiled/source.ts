@@ -114,6 +114,38 @@ function assertManifest(manifest: TilePyramidManifest): void {
     throw new RangeError(`Unsupported tile encoding ${JSON.stringify(manifest.encoding)}.`);
   }
   if (manifest.home) assertBounds("Tile manifest home", manifest.home);
+  const { maxLevel } = manifest;
+  if (!Number.isInteger(maxLevel) || maxLevel < 0 || maxLevel > MAX_TILE_LEVEL) {
+    throw new RangeError(`Tile manifest maxLevel must be an integer from 0 to ${MAX_TILE_LEVEL}.`);
+  }
+  assertTileCodes("tiles", manifest.tiles, maxLevel);
+  assertTileCodes("edgeFiles", manifest.edgeFiles, maxLevel);
+}
+
+/** The deepest level ``buildTilePyramid`` writes. */
+const MAX_TILE_LEVEL = 24;
+
+/** Throws unless ``lists`` holds, per level up to ``maxLevel``, distinct
+ *  integer tile codes inside that level. Codes become tile URLs, and the
+ *  anchor levels are fetched whole, so a manifest must not be able to name
+ *  more tiles than a level has. */
+function assertTileCodes(name: string, lists: unknown, maxLevel: number): void {
+  if (!Array.isArray(lists) || lists.length !== maxLevel + 1) {
+    throw new RangeError(`Tile manifest ${name} must list ${maxLevel + 1} levels.`);
+  }
+  lists.forEach((codes: unknown, level) => {
+    const count = 4 ** level;
+    if (!Array.isArray(codes) || codes.length > count) {
+      throw new RangeError(`Tile manifest ${name}[${level}] must list at most ${count} tiles.`);
+    }
+    const seen = new Set<number>();
+    for (const code of codes) {
+      if (!Number.isInteger(code) || code < 0 || code >= count || seen.has(code)) {
+        throw new RangeError(`Tile manifest ${name}[${level}] has an invalid or repeated tile code.`);
+      }
+      seen.add(code);
+    }
+  });
 }
 
 /** First edge slot of each tile-local owner, so a node's edges are a range.

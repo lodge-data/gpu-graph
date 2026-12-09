@@ -306,6 +306,22 @@ describe("tile pyramid manifest options", () => {
     expect(await servedFrom(plain).source.extent()).toEqual(plain.manifest.extent);
     expect(() => buildTilePyramid(graph, { home: { minX: 1, minY: 0, maxX: 0, maxY: 1 } })).toThrow(/home/);
   });
+
+  it("refuses a manifest whose tile lists name tiles a level cannot hold", () => {
+    const { manifest } = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 6 });
+    const loadTile = async () => new ArrayBuffer(0);
+    const open = (patch: Partial<typeof manifest>) =>
+      createTiledWindowSource({ manifest: { ...manifest, ...patch }, loadTile });
+    expect(() => open({})).not.toThrow();
+    const level2 = (codes: number[]) => manifest.tiles.map((list, level) => (level === 2 ? codes : list));
+    expect(() => open({ tiles: level2([16]) })).toThrow(/tiles\[2\]/);
+    expect(() => open({ tiles: level2([1, 1]) })).toThrow(/repeated/);
+    expect(() => open({ tiles: level2([0.5]) })).toThrow(/invalid/);
+    expect(() => open({ tiles: level2(Array.from({ length: 17 }, (_, i) => i)) })).toThrow(/at most 16/);
+    expect(() => open({ tiles: manifest.tiles.slice(0, -1) })).toThrow(/levels/);
+    expect(() => open({ maxLevel: 1.5 })).toThrow(/maxLevel/);
+    expect(() => open({ edgeFiles: manifest.edgeFiles.map(() => [-1]) })).toThrow(/edgeFiles\[0\]/);
+  });
 });
 
 describe("withTileEdges", () => {
