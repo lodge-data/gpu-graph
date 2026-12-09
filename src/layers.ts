@@ -165,9 +165,11 @@ export function createEdgeLayer(
   scene: GpuGraphScene,
   edgeSourcePositions = scene.edgeSourcePositions,
   edgeTargetPositions = scene.edgeTargetPositions,
+  opacity = 1,
 ) {
   return new LineLayer({
     id: EDGE_LAYER_ID,
+    opacity,
     data: binaryLayerData({
       length: scene.edgeWidths.length,
       attributes: {

@@ -5,6 +5,37 @@ All notable changes to this package are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Until 1.0, a minor version may
 change the API.
 
+## Unreleased
+
+### Changed
+
+- `GpuGraph` chooses the edges it draws for the view on screen. Only edges
+  with an end on screen (or just off it) are drawn, so lines between two
+  off-screen nodes no longer cross the view. They are taken lowest
+  `edgeStyle` tier first and shortest first, and stop once the lines would
+  cover the `edgeInk` share of the canvas (default 0.22), dimming a little
+  before any are cut. Lines longer than 240 px fade with their length. An
+  overview and a close view now carry about the same amount of line, where
+  before a zoom band could be nearly empty or a solid wash.
+- With `edgeInk` on, `edgeLimitForZoom` defaults to no cap. Pass
+  `edgeInk: null` for the previous behavior.
+- The tiled source loads its top levels whole (`anchorLevels`, default 2)
+  and brings an anchor into the window when an edge from the box leads to
+  it. A close view now shows its nodes' edges to the important nodes they
+  depend on, which a layout puts far away. A window can hold more than
+  `maxNodes` nodes by those anchors.
+
+### Added
+
+- `edgeStyle(window, a, b)` on `GpuGraph` and `buildWindowScene` gives each
+  edge a tier and a color. `WindowScene.edgeTiers` holds the tiers.
+- `selectViewEdges` and `clippedLength`, the edge choice on its own.
+
+### Fixed
+
+- The tiled source no longer returns self-loops, matching the in-memory
+  source. They drew nothing and spent the edge budget.
+
 ## 0.2.0
 
 ### Added

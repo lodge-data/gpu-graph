@@ -181,7 +181,7 @@ export function edgeTint(
 export function colorToBuffer(
   buffer: Uint8Array | Uint8ClampedArray,
   offset: number,
-  color: [number, number, number, number],
+  color: readonly [number, number, number, number],
 ) {
   buffer[offset] = color[0];
   buffer[offset + 1] = color[1];
