@@ -13,8 +13,10 @@
  * it), lowest tier first and shortest first, and stops once the lines would
  * cover a set share of the canvas. A view a little over that share is dimmed
  * rather than cut, so edges fade as the view fills before any are dropped.
- * Long lines are faded by their length: they show which way an edge goes
- * without burying the short lines between the nodes in view.
+ * In a crowded view long lines are faded by their length: they show which
+ * way an edge goes without burying the short lines between the nodes in view.
+ * A sparse view, such as a close zoom where every line runs to a package far
+ * off screen, has ink to spare, and its lines keep their full color.
  */
 
 import type { ViewportBounds } from "./bounds.ts";
@@ -39,7 +41,9 @@ const KEY_COUNT = 256 * LENGTH_CLASSES;
 
 /** Lines longer than this on screen are faded in proportion, down to
  *  ``MIN_LONG_EDGE_FADE``: a line to a node far off screen still shows which
- *  way it goes, without drowning the short lines between nodes in view. */
+ *  way it goes, without drowning the short lines between nodes in view. The
+ *  fade only goes as deep as the ink budget needs: a view whose lines fit the
+ *  budget unfaded draws them unfaded. */
 export const LONG_EDGE_PX = 240;
 const MIN_LONG_EDGE_FADE = 0.2;
 
@@ -67,10 +71,12 @@ export interface EdgeView {
   /** Opacity for the edge layer. */
   opacity: number;
   /** The scene this was chosen from, the drawn edges' indices in it, in draw
-   *  order, and the scale: what ``previous`` is matched on. */
+   *  order, the scale and the fade floor: what ``previous`` is matched on. */
   source: WindowScene;
   edges: Uint32Array;
   pixelsPerUnit: number;
+  /** The least fade long lines were given, baked into the edge colors. */
+  fadeFloor: number;
 }
 
 /** The share, 0 to 1, of segment ``(x0, y0)-(x1, y1)`` inside ``box``
@@ -131,8 +137,19 @@ function ensureScratch(size: number): void {
   orderScratch = new Uint32Array(grown);
 }
 
-function fadeFor(lengthPx: number): number {
-  return Math.max(MIN_LONG_EDGE_FADE, Math.min(1, LONG_EDGE_PX / lengthPx));
+const FADE_FLOOR_STEPS = 16;
+
+/** The fade floor for a share of ink to spare, in steps of 1/16: 1 at or
+ *  above 1, and 0 where ``MIN_LONG_EDGE_FADE`` binds anyway. */
+function steppedFloor(share: number): number {
+  if (share >= 1) return 1;
+  if (share <= MIN_LONG_EDGE_FADE) return 0;
+  return Math.floor(share * FADE_FLOOR_STEPS) / FADE_FLOOR_STEPS;
+}
+
+/** A line's fade by its length on screen, never below ``floor``. */
+function fadeFor(lengthPx: number, floor: number): number {
+  return Math.max(floor, MIN_LONG_EDGE_FADE, Math.min(1, LONG_EDGE_PX / lengthPx));
 }
 
 function sameEdges(previous: EdgeView, order: Uint32Array, drawn: number): boolean {
@@ -165,10 +182,13 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   // so it comes last in its tier.
   counts.fill(0);
   let candidates = 0;
+  let unfadedInk = 0;
   for (let edge = 0; edge < scene.edgeWidths.length; edge += 1) {
     const s = edge * 3;
     if (!inside(source[s], source[s + 1], near) && !inside(target[s], target[s + 1], near)) continue;
     const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
+    const visible = clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view);
+    unfadedInk += visible * lengthPx * scene.edgeWidths[edge];
     const lengthClass = Math.min(LENGTH_CLASSES - 1, Math.floor(Math.log2(1 + lengthPx / SHORT_EDGE_PX)));
     const key = scene.edgeTiers[edge] * LENGTH_CLASSES + lengthClass;
     nearScratch[candidates] = edge;
@@ -189,6 +209,11 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
     (view.maxX - view.minX) * (view.maxY - view.minY) * pixelsPerUnit * pixelsPerUnit;
   const inkTarget = options.ink === null ? Infinity : options.ink * canvasPixels;
   const ceiling = inkTarget / minOpacity;
+  // Long lines fade only as far as the budget needs: not at all when every
+  // candidate fits unfaded, in full when they would take five times the ink.
+  // Without a budget they always fade in full. Stepped, so a small camera
+  // move that keeps the same edges can reuse the previous choice.
+  const fadeFloor = options.ink === null ? 0 : steppedFloor(inkTarget / Math.max(unfadedInk, 1e-9));
   const limit = Math.max(0, Math.min(Math.floor(options.limit), candidates));
   let drawn = 0;
   let covered = 0;
@@ -196,7 +221,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
     const s = orderScratch[drawn] * 3;
     const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
     const visible = clippedFraction(source[s], source[s + 1], target[s], target[s + 1], view);
-    const pixels = visible * lengthPx * scene.edgeWidths[orderScratch[drawn]] * fadeFor(lengthPx);
+    const pixels = visible * lengthPx * scene.edgeWidths[orderScratch[drawn]] * fadeFor(lengthPx, fadeFloor);
     if (covered + pixels > ceiling) break;
     covered += pixels;
   }
@@ -207,6 +232,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
     previous &&
     previous.source === scene &&
     previous.pixelsPerUnit === pixelsPerUnit &&
+    previous.fadeFloor === fadeFloor &&
     sameEdges(previous, orderScratch, drawn)
   ) {
     return { ...previous, opacity };
@@ -229,7 +255,7 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
       edgeColors[index * 4 + channel] = scene.edgeColors[edge * 4 + channel];
     }
     const lengthPx = Math.hypot(target[s] - source[s], target[s + 1] - source[s + 1]) * pixelsPerUnit;
-    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthPx);
+    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthPx, fadeFloor);
     edgeWidths[index] = scene.edgeWidths[edge];
     edgeTiers[index] = scene.edgeTiers[edge];
   }
@@ -239,5 +265,6 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
     source: scene,
     edges,
     pixelsPerUnit,
+    fadeFloor,
   };
 }

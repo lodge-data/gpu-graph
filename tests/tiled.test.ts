@@ -187,6 +187,41 @@ describe("tiled window source", () => {
     expect(window.labelAt?.(0)).toBe(`n${(window.ids[0] - 1_000_000) / 3}`);
   });
 
+  it("cuts every mid-zoom window at one rank, so no tile border shows as a change in density", async () => {
+    const rankOfId = (id: number) => graph.lodRank[(id - 1_000_000) / 3];
+    const half = (extent.maxX - extent.minX) / 5;
+    // Boxes over the dense center and the sparse rim, each spanning tiles
+    // that filled and tiles that did not.
+    const centers: Array<[number, number]> = [
+      [(extent.minX + extent.maxX) / 2, (extent.minY + extent.maxY) / 2],
+      [extent.minX + half, extent.minY + half],
+      [extent.maxX - half, (extent.minY + extent.maxY) / 2],
+    ];
+    for (const [cx, cy] of centers) {
+      const bounds = { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
+      for (const maxNodes of [40, 400, 100_000]) {
+        const { source } = servedFrom(pyramid, 1, -1);
+        const window = await source.fetchWindow({ bounds, maxNodes, maxEdges: 0 });
+        const inBox: number[] = [];
+        for (let node = 0; node < graph.nodeCount; node += 1) {
+          const x = graph.positions[node * 2];
+          const y = graph.positions[node * 2 + 1];
+          if (x >= bounds.minX && x <= bounds.maxX && y >= bounds.minY && y <= bounds.maxY) {
+            inBox.push(graph.lodRank[node]);
+          }
+        }
+        inBox.sort((a, b) => a - b);
+        // The window is exactly the box's top ranks: nothing skipped above
+        // its last node, whichever tile a node is stored in.
+        const ranks = [...window.ids].map(rankOfId);
+        expect(window.nodeCount).toBeGreaterThan(0);
+        expect(window.nodeCount).toBeLessThanOrEqual(maxNodes);
+        expect(ranks).toEqual(inBox.slice(0, window.nodeCount));
+        expect(window.hasMore).toBe(window.nodeCount < inBox.length);
+      }
+    }
+  });
+
   it("brings in the anchors that edges from a small box lead to", async () => {
     const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };

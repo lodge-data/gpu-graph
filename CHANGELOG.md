@@ -26,6 +26,15 @@ change the API.
   it, while the window has room under `maxNodes`. A close view now shows its
   nodes' edges to the important nodes they depend on, which a layout puts
   far away.
+- Long edge lines fade only as far as the `edgeInk` share needs. A close
+  view, where every line runs to a node far off screen, draws them at full
+  color instead of nearly invisible.
+- The tiled source cuts each window at one rank, the deepest every tile in
+  the box holds in full, and loads a dense tile's children (up to three
+  levels deeper, within `maxNodes`) where it would keep that cut shallow.
+  Before, a full tile showed only its most important nodes next to a sparse
+  tile that showed all of its own, so tile borders showed as hard lines with
+  dense nodes on one side and none on the other.
 
 ### Added
 
@@ -35,6 +44,9 @@ change the API.
 
 ### Fixed
 
+- The tiled source refuses a manifest whose tile lists name more tiles than
+  a level holds, codes outside the level, or repeated codes, before any of
+  them becomes a tile URL.
 - Tile pyramids no longer store self-loops, and the tiled source skips the
   ones older pyramids hold, matching the in-memory source. They drew nothing
   and spent the edge budget.

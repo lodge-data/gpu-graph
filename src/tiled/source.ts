@@ -14,12 +14,21 @@
  * one in the core, far from its dependents. An edge from a node in the box to
  * an anchor outside it brings the anchor into the window, so a close view
  * still shows where its nodes' edges go.
+ *
+ * Every window is a cut by rank: the box's nodes down to one rank, and none
+ * below it. A tile holds at most ``tileCapacity`` nodes, so a dense tile holds
+ * only its most important ones while a sparse tile at the same level holds
+ * everything in its square. Drawing what the tiles hold would show a hard
+ * line along each tile border, with obscure nodes on the sparse side and
+ * none on the dense side. So the cut is the deepest rank every tile in the
+ * box holds in full, and where a dense tile would make that cut shallow, its
+ * children are loaded too, a few levels at most, as far as ``maxNodes``
+ * allows.
  */
 
 import type { ViewportBounds } from "../bounds.ts";
 import type { GraphWindow, GraphWindowRequest, GraphWindowSource } from "../streaming/source.ts";
 import {
-  assertBounds,
   tileCode,
   tileEdgesPath,
   tileIndex,
@@ -27,7 +36,10 @@ import {
   tileXY,
   type TilePyramidManifest,
 } from "./build.ts";
+import { assertManifest, inflateGzip } from "./files.ts";
 import { decodeTile, decodeTileEdges, withTileEdges, type GraphTile } from "./format.ts";
+
+export { inflateGzip } from "./files.ts";
 
 export interface TiledWindowSourceOptions {
   manifest: TilePyramidManifest;
@@ -84,69 +96,9 @@ export async function loadTiledWindowSource(
   });
 }
 
-const GZIP_MAGIC_0 = 0x1f;
-const GZIP_MAGIC_1 = 0x8b;
-
-function isGzip(bytes: Uint8Array): boolean {
-  return bytes.length >= 2 && bytes[0] === GZIP_MAGIC_0 && bytes[1] === GZIP_MAGIC_1;
-}
-
-/** Inflate a gzip file with the platform's ``DecompressionStream``. Bytes
- *  without the gzip magic number are returned as they are: a host that sent
- *  the file with ``Content-Encoding: gzip`` has already had it inflated. */
-export async function inflateGzip(source: ArrayBuffer | Uint8Array): Promise<Uint8Array> {
-  const bytes = source instanceof Uint8Array ? source : new Uint8Array(source);
-  if (!isGzip(bytes)) return bytes;
-  if (typeof DecompressionStream === "undefined") {
-    throw new Error("gpu-graph: this platform has no DecompressionStream to inflate gzip tiles.");
-  }
-  const stream = new Blob([bytes as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("gzip"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
-}
-
-/** Throws unless ``manifest`` is a version 1 tile manifest this reader
- *  understands. */
-function assertManifest(manifest: TilePyramidManifest): void {
-  if (manifest.format !== "gpu-graph-tiles" || manifest.version !== 1) {
-    throw new RangeError("Not a version 1 gpu-graph tile manifest.");
-  }
-  if (manifest.encoding !== undefined && manifest.encoding !== "gzip") {
-    throw new RangeError(`Unsupported tile encoding ${JSON.stringify(manifest.encoding)}.`);
-  }
-  if (manifest.home) assertBounds("Tile manifest home", manifest.home);
-  const { maxLevel } = manifest;
-  if (!Number.isInteger(maxLevel) || maxLevel < 0 || maxLevel > MAX_TILE_LEVEL) {
-    throw new RangeError(`Tile manifest maxLevel must be an integer from 0 to ${MAX_TILE_LEVEL}.`);
-  }
-  assertTileCodes("tiles", manifest.tiles, maxLevel);
-  assertTileCodes("edgeFiles", manifest.edgeFiles, maxLevel);
-}
-
-/** The deepest level ``buildTilePyramid`` writes. */
-const MAX_TILE_LEVEL = 24;
-
-/** Throws unless ``lists`` holds, per level up to ``maxLevel``, distinct
- *  integer tile codes inside that level. Codes become tile URLs, and the
- *  anchor levels are fetched whole, so a manifest must not be able to name
- *  more tiles than a level has. */
-function assertTileCodes(name: string, lists: unknown, maxLevel: number): void {
-  if (!Array.isArray(lists) || lists.length !== maxLevel + 1) {
-    throw new RangeError(`Tile manifest ${name} must list ${maxLevel + 1} levels.`);
-  }
-  lists.forEach((codes: unknown, level) => {
-    const count = 4 ** level;
-    if (!Array.isArray(codes) || codes.length > count) {
-      throw new RangeError(`Tile manifest ${name}[${level}] must list at most ${count} tiles.`);
-    }
-    const seen = new Set<number>();
-    for (const code of codes) {
-      if (!Number.isInteger(code) || code < 0 || code >= count || seen.has(code)) {
-        throw new RangeError(`Tile manifest ${name}[${level}] has an invalid or repeated tile code.`);
-      }
-      seen.add(code);
-    }
-  });
-}
+/** How many levels below the box's level a window may load to deepen its
+ *  rank cut. Each is one more round of fetches. */
+const REFINE_LEVELS = 3;
 
 /** First edge slot of each tile-local owner, so a node's edges are a range.
  *  Built once per decoded tile. */
@@ -254,6 +206,9 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   };
 
   interface TileRef {
+    z: number;
+    x: number;
+    y: number;
     path: string;
     edgesPath: string | null;
   }
@@ -289,23 +244,96 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     y1: tileIndex(bounds.maxY, manifest.originY, manifest.size, z),
   });
 
+  const tileRef = (z: number, x: number, y: number, level: number): TileRef => {
+    const edges = level - z >= edgeFileLevels && withEdgeFile[z]?.has(tileCode(z, x, y));
+    return {
+      z,
+      x,
+      y,
+      path: tilePath(z, x, y, encoding),
+      edgesPath: edges ? tileEdgesPath(z, x, y, encoding) : null,
+    };
+  };
+
   const tilesFor = (bounds: ViewportBounds, level: number): TileRef[] => {
     const refs: TileRef[] = [];
     for (let z = 0; z <= level; z += 1) {
       const { x0, x1, y0, y1 } = tileRange(bounds, z);
       for (let x = x0; x <= x1; x += 1) {
         for (let y = y0; y <= y1; y += 1) {
-          const code = tileCode(z, x, y);
-          if (!occupied[z]?.has(code)) continue;
-          const edges = level - z >= edgeFileLevels && withEdgeFile[z]?.has(code);
-          refs.push({
-            path: tilePath(z, x, y, encoding),
-            edgesPath: edges ? tileEdgesPath(z, x, y, encoding) : null,
-          });
+          if (occupied[z]?.has(tileCode(z, x, y))) refs.push(tileRef(z, x, y, level));
         }
       }
     }
     return refs;
+  };
+
+  /** The occupied children of tile ``ref`` that overlap ``bounds``. */
+  const childrenIn = (ref: TileRef, bounds: ViewportBounds): TileRef[] => {
+    const z = ref.z + 1;
+    if (z > manifest.maxLevel) return [];
+    const { x0, x1, y0, y1 } = tileRange(bounds, z);
+    const children: TileRef[] = [];
+    for (let x = ref.x * 2; x <= ref.x * 2 + 1; x += 1) {
+      for (let y = ref.y * 2; y <= ref.y * 2 + 1; y += 1) {
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        if (occupied[z]?.has(tileCode(z, x, y))) children.push(tileRef(z, x, y, z));
+      }
+    }
+    return children;
+  };
+
+  /** The deepest rank tile ``ref`` holds every node of inside ``bounds``.
+   *  Nodes go to the coarsest tile with room, most important first, so once
+   *  a tile is full the rest of its square goes deeper: it holds everything
+   *  down to its last node's rank. With no deeper tile inside the box, it
+   *  holds everything there. */
+  const heldThrough = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds): number =>
+    childrenIn(ref, bounds).length > 0 ? tile.lodRank[tile.nodeCount - 1] : Infinity;
+
+  /** The ranks of the nodes inside ``bounds``, ascending. */
+  const ranksIn = (tiles: GraphTile[], bounds: ViewportBounds): Uint32Array => {
+    let total = 0;
+    for (const tile of tiles) total += tile.nodeCount;
+    const ranks = new Uint32Array(total);
+    let count = 0;
+    for (const tile of tiles) {
+      for (let local = 0; local < tile.nodeCount; local += 1) {
+        const x = tile.positions[local * 2];
+        const y = tile.positions[local * 2 + 1];
+        if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) continue;
+        ranks[count++] = tile.lodRank[local];
+      }
+    }
+    return ranks.subarray(0, count).sort();
+  };
+
+  /** The box's tiles and the rank its window is cut at. Starts from the
+   *  tiles at ``level`` and their ancestors. While the cut is shallower than
+   *  ``budget`` nodes would reach, the tiles that hold it there are replaced
+   *  by their children inside the box, for at most ``REFINE_LEVELS`` levels. */
+  const loadBox = async (bounds: ViewportBounds, level: number, budget: number, signal: AbortSignal | undefined) => {
+    const refs = tilesFor(bounds, level);
+    const tiles = await Promise.all(refs.map((ref) => fullTile(ref, signal)));
+    let leaves = refs.map((ref, index) => ({ ref, tile: tiles[index] })).filter(({ ref }) => ref.z === level);
+    let cut = Infinity;
+    for (let round = 0; ; round += 1) {
+      if (signal?.aborted) throw abortError();
+      cut = Math.min(Infinity, ...leaves.map(({ ref, tile }) => heldThrough(ref, tile, bounds)));
+      if (cut === Infinity || round === REFINE_LEVELS) break;
+      const ranks = ranksIn(tiles, bounds);
+      const reach = ranks.length > budget ? ranks[budget] : Infinity;
+      const deepen = new Set(leaves.filter(({ ref, tile }) => heldThrough(ref, tile, bounds) < reach));
+      if (deepen.size === 0) break;
+      const childRefs = [...deepen].flatMap(({ ref }) => childrenIn(ref, bounds));
+      const children = await Promise.all(childRefs.map((ref) => fullTile(ref, signal)));
+      tiles.push(...children);
+      leaves = [
+        ...leaves.filter((leaf) => !deepen.has(leaf)),
+        ...childRefs.map((ref, index) => ({ ref, tile: children[index] })),
+      ];
+    }
+    return { tiles, cut };
   };
 
   /** Every occupied tile of the anchor levels, with node files only: edge
@@ -314,7 +342,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   for (let z = 0; z <= anchorLevels; z += 1) {
     for (const code of manifest.tiles[z] ?? []) {
       const { x, y } = tileXY(z, code);
-      anchorTiles.push({ path: tilePath(z, x, y, encoding), edgesPath: null });
+      anchorTiles.push({ z, x, y, path: tilePath(z, x, y, encoding), edgesPath: null });
     }
   }
 
@@ -334,44 +362,33 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     return anchorIndex;
   };
 
-  /** True when a level deeper than ``level`` holds a tile overlapping the box,
-   *  i.e. zooming in would show nodes this window leaves out. */
-  const deeperOverlaps = (bounds: ViewportBounds, level: number): boolean => {
-    const z = level + 1;
-    if (z > manifest.maxLevel) return false;
-    const { x0, x1, y0, y1 } = tileRange(bounds, z);
-    for (let x = x0; x <= x1; x += 1) {
-      for (let y = y0; y <= y1; y += 1) {
-        if (occupied[z]?.has(tileCode(z, x, y))) return true;
-      }
-    }
-    return false;
-  };
-
   const fetchWindow = async ({ bounds, maxNodes, maxEdges, signal }: GraphWindowRequest): Promise<GraphWindow> => {
     if (signal?.aborted) throw abortError();
     const level = levelFor(bounds);
-    const [tiles, anchors] = await Promise.all([
-      Promise.all(tilesFor(bounds, level).map((ref) => fullTile(ref, signal))),
+    const budget = Math.max(0, Math.floor(maxNodes));
+    const [{ tiles, cut }, anchors] = await Promise.all([
+      loadBox(bounds, level, budget, signal),
       Promise.all(anchorTiles.map((ref) => nodeTile(ref, signal))),
     ]);
     if (signal?.aborted) throw abortError();
     const anchorIndexNow = anchorsById(anchors);
 
-    // Candidates inside the box, ordered by global rank.
+    // Candidates inside the box down to the cut, ordered by global rank.
     const candidates: Array<{ tile: GraphTile; local: number; rank: number }> = [];
     for (const tile of tiles) {
       for (let local = 0; local < tile.nodeCount; local += 1) {
         const x = tile.positions[local * 2];
         const y = tile.positions[local * 2 + 1];
         if (x < bounds.minX || x > bounds.maxX || y < bounds.minY || y > bounds.maxY) continue;
-        candidates.push({ tile, local, rank: tile.lodRank[local] });
+        const rank = tile.lodRank[local];
+        if (rank <= cut) candidates.push({ tile, local, rank });
       }
     }
     candidates.sort((a, b) => a.rank - b.rank);
-    const budget = Math.max(0, Math.floor(maxNodes));
     const count = Math.min(budget, candidates.length);
-    const hasMore = candidates.length > budget || deeperOverlaps(bounds, level);
+    // A finite cut means a tile in the box left nodes to deeper tiles: an
+    // occupied deeper tile always has an occupied parent.
+    const hasMore = cut !== Infinity || candidates.length > budget;
 
     // The drawn nodes: the box's first, then the anchors that its edges reach.
     const chosen: Array<{ tile: GraphTile; local: number }> = candidates.slice(0, count);
