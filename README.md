@@ -173,6 +173,9 @@ A `GraphWindow` holds `nodeCount`, `ids` (`Uint32Array`), `positions`
 (`Float32Array`, x and y per node), `edgeCount`, `edges` (`Uint32Array`, two
 window-local indices per edge) and `hasMore`. Optional columns are `radii`,
 `colors` (RGBA bytes), `categories` (palette indices) and `labelAt(index)`.
+Set `isComplete: true` on a window that holds every node in its box and every
+edge between them, and the renderer keeps it while the camera stays inside,
+up to one zoom level closer.
 
 `createInMemoryWindowSource(graph)` answers windows from a graph held in
 memory, such as the result of `decodeGraph`. It ranks once, then each window
@@ -320,9 +323,9 @@ Edge, Firefox and Safari (15 and newer) on desktop, and recent mobile Safari
 and Chrome. `isWebglAvailable()` reports whether a browser can create a
 context, so you can show a fallback instead of a blank canvas.
 
-This release was tested in Google Chrome on macOS (Apple GPU) and in headless
-Chromium in CI. Firefox and Safari use the same deck.gl WebGL 2 path but were
-not tested for this release. The benchmark numbers below come from Chrome.
+This release was tested in Google Chrome and in WebKit, Safari's engine, on
+macOS (Apple GPU), and in headless Chromium in CI. Firefox uses the same
+deck.gl WebGL 2 path but was not tested for this release. The benchmark numbers below come from Chrome.
 
 ## Performance
 

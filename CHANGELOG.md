@@ -49,6 +49,12 @@ change the API.
   `@deck.gl/core` already depends on, is now a peer dependency.
 - The tiled source's `refineLevels` option: how many levels deeper than the
   view a dense tile may be refined. Default 3, `Infinity` for no limit.
+- `GraphWindow.isComplete`: a source sets it when a window holds every node
+  in its box and every edge between them. The renderer then keeps the window
+  while the camera stays inside it, up to one zoom level closer, instead of
+  rebuilding the same one. The in-memory source sets it, and the tiled source
+  does with `edgeFileLevels: 0`, which now loads overflow edges for every
+  tile.
 
 ### Fixed
 
@@ -56,6 +62,9 @@ change the API.
   distance, which piled nodes up on circles that no edge explained. Repulsion
   now acts at any distance, with d3-force's default accuracy. Layouts come out
   different from 0.2.0's, so recompute any you keep.
+- Cached windows are bounded by their total size, not only their number, so a
+  budget of a million nodes no longer keeps hundreds of megabytes for views
+  already left.
 - The tiled source loads a tile's overflow edges at the deepest level too.
   They were left out there, so a fully zoomed view missed edges.
 - The tiled source refuses a manifest whose tile lists name more tiles than
