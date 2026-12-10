@@ -15,6 +15,7 @@ import {
   type OrthographicViewState,
   type ViewStateChangeParameters,
 } from "@deck.gl/core";
+import { GlowEffect, glowLayerFilter } from "./glow.ts";
 import { NODE_PICKING_RADIUS_PX } from "./lasso.ts";
 import { cappedDevicePixelRatio, DEFAULT_VIEW_STATE } from "./viewport.ts";
 
@@ -36,6 +37,8 @@ export interface GraphDeckOptions {
   onDeviceError: (error: Error) => void;
   /** A single layer failed. Defaults to a console warning. */
   onLayerError?: (layerId: string, error: Error) => void;
+  /** Draws the canvas's light layers (see ``glow.ts``). */
+  glow?: GlowEffect;
   /** Called after every frame. Used for frame-time measurement. */
   onAfterRender?: () => void;
 }
@@ -60,6 +63,7 @@ export function createGraphDeck(
       // over its defaults, so an explicit ``undefined`` would replace a
       // default no-op with something Deck then calls.
       ...(options.getCursor ? { getCursor: options.getCursor } : {}),
+      ...(options.glow ? { effects: [options.glow], layerFilter: glowLayerFilter } : {}),
       ...(options.onAfterRender ? { onAfterRender: options.onAfterRender } : {}),
       onError: (error, layer) => {
         if (layer) {

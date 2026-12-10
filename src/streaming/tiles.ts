@@ -8,9 +8,14 @@
  * cache instead of the network.
  */
 
-import type { ViewportBounds } from "../bounds.ts";
+import { boundsContain, type ViewportBounds } from "../bounds.ts";
 
 export const VIEWPORT_TILE_CACHE_LIMIT = 4;
+
+/** Most nodes and edges kept over all cached windows: four windows of the
+ *  default budget. A window of a million nodes and its scene take hundreds
+ *  of megabytes, so a large budget must not keep four of them. */
+export const VIEWPORT_TILE_CACHE_MAX_ITEMS = 1_200_000;
 
 /** How much larger than the viewport a tile is. Absorbs pans across a force
  *  layout, where nodes are spread evenly, without refetching. */
@@ -41,6 +46,18 @@ export function quantizeProjectionTile(bounds: ViewportBounds): ViewportBounds {
     maxX: snappedCenterX + tileWidth / 2,
     maxY: snappedCenterY + tileHeight / 2,
   };
+}
+
+/** Whether a view at ``bounds`` can keep showing a complete window of
+ *  ``tile``: the view lies inside it and is at most one zoom level closer
+ *  than the view the tile was made for. Closer than that, a window of its own
+ *  has fewer nodes to draw and labels for what is on screen. */
+export function tileServesView(tile: ViewportBounds, bounds: ViewportBounds): boolean {
+  return (
+    boundsContain(tile, bounds.minX, bounds.minY) &&
+    boundsContain(tile, bounds.maxX, bounds.maxY) &&
+    tile.maxX - tile.minX <= (bounds.maxX - bounds.minX) * VIEWPORT_TILE_SCALE * 2
+  );
 }
 
 /** A stable cache key for a projection tile. Two decimals is far below any
@@ -88,9 +105,10 @@ export function applyViewportTileResponse<T>(
   key: string,
   value: T,
   limit: number = VIEWPORT_TILE_CACHE_LIMIT,
+  itemsIn: (value: T) => number = () => 0,
 ): void {
   store.data.set(key, value);
-  evictViewportTiles(store.data, { protectedKey: store.latestKey, limit });
+  evictViewportTiles(store.data, { protectedKey: store.latestKey, limit, itemsIn });
 }
 
 /**
@@ -109,11 +127,14 @@ export function applyViewportTileResponse<T>(
  */
 export function evictViewportTiles<T>(
   cache: Map<string, T>,
-  options: { protectedKey?: string | null; limit?: number } = {},
+  options: { protectedKey?: string | null; limit?: number; itemsIn?: (value: T) => number } = {},
 ): void {
   const limit = options.limit ?? VIEWPORT_TILE_CACHE_LIMIT;
   const protectedKey = options.protectedKey ?? null;
-  while (cache.size > limit) {
+  const itemsIn = options.itemsIn ?? (() => 0);
+  let items = 0;
+  for (const value of cache.values()) items += itemsIn(value);
+  while (cache.size > limit || items > VIEWPORT_TILE_CACHE_MAX_ITEMS) {
     let victim: string | undefined;
     for (const key of cache.keys()) {
       if (key !== protectedKey) {
@@ -124,6 +145,7 @@ export function evictViewportTiles<T>(
     // Only the protected tile is left, so the cache is already as small as it
     // can be without discarding what is on screen.
     if (victim === undefined) return;
+    items -= itemsIn(cache.get(victim) as T);
     cache.delete(victim);
   }
 }

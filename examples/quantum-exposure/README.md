@@ -25,7 +25,7 @@ the crypto library it depends on.
 
 The drawn graph has 915,530 packages and 3,137,208 dependency edges: every
 package that at least one other package depends on, plus the exposure path of
-each. Its layout took 110 seconds in one Node process on an Apple M5. The
+each. Its layout took 299 seconds in one Node process on an Apple M5. The
 `.ggraph` file is 71 MB.
 
 The counts leave out 9,242,319 npm rows that are not packages (bundled-

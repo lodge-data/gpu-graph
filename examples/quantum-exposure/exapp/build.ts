@@ -30,6 +30,7 @@ const MAX_FILES = 500;
 // Base64 text per generated chunk file, well under the 1 MiB file cap.
 const CHUNK_CHARS = 900_000;
 const DECK_VERSION = "9.4.0";
+const LUMA_VERSION = "9.4.2";
 
 const repo = join(import.meta.dirname, "..", "..", "..");
 const example = join(repo, "examples", "quantum-exposure");
@@ -236,7 +237,7 @@ async function main(): Promise<void> {
 
   for (const path of await libraryFiles()) files.set(`src/${path}`, await readFile(join(repo, path), "utf8"));
   files.set("src/examples/quantum-exposure/pipeline/exposure.ts", await readFile(join(example, "pipeline", "exposure.ts"), "utf8"));
-  for (const name of ["main.ts", "flight.ts", "seeds.ts", "search-format.ts", "types.ts", "style.css"]) {
+  for (const name of ["main.ts", "edges.ts", "flight.ts", "seeds.ts", "search-format.ts", "types.ts", "style.css"]) {
     files.set(`src/examples/quantum-exposure/app/src/${name}`, await readFile(join(example, "app", "src", name), "utf8"));
   }
   files.set("src/examples/quantum-exposure/app/src/data.ts", await readFile(join(example, "exapp", "data.ts"), "utf8"));
@@ -269,7 +270,7 @@ async function main(): Promise<void> {
         name: "quantum-exposure-map",
         private: true,
         type: "module",
-        dependencies: { "@deck.gl/core": DECK_VERSION, "@deck.gl/layers": DECK_VERSION },
+        dependencies: { "@deck.gl/core": DECK_VERSION, "@deck.gl/layers": DECK_VERSION, "@luma.gl/engine": LUMA_VERSION },
       },
       null,
       2,

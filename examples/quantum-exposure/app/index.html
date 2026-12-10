@@ -18,8 +18,8 @@
     <meta name="theme-color" content="#282828" />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
-    <link rel="preload" href="/data/tiles/manifest.json" as="fetch" crossorigin />
-    <link rel="preload" href="/data/meta.json" as="fetch" crossorigin />
+    <link rel="preload" href="/data/tiles/manifest.json?v=%VITE_DATA_VERSION%" as="fetch" crossorigin />
+    <link rel="preload" href="/data/meta.json?v=%VITE_DATA_VERSION%" as="fetch" crossorigin />
   </head>
   <body>
     <div id="graph" aria-label="Map of npm and PyPI packages, colored by exposure to quantum-breakable crypto"></div>

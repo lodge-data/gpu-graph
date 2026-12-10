@@ -1,4 +1,5 @@
-import { createReadStream, rmSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { createReadStream, existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -9,6 +10,21 @@ const here = import.meta.dirname;
 // lives outside git. Point QUANTUM_SITE_DIR at the directory that holds
 // data/, as written by pipeline/tiles.ts and pipeline/app_data.py.
 const siteDir = resolve(process.env.QUANTUM_SITE_DIR ?? join(homedir(), "lodge-oss", "quantum-graph-data", "site"));
+
+/** A hash of every data file's name and bytes, which takes about a second. */
+function dataVersion(): string {
+  const dir = join(siteDir, "data");
+  const hash = createHash("sha256");
+  const files = existsSync(dir) ? readdirSync(dir, { recursive: true, encoding: "utf8" }).sort() : [];
+  for (const name of files) {
+    const path = join(dir, name);
+    if (statSync(path).isFile()) hash.update(name).update(readFileSync(path));
+  }
+  return hash.digest("hex").slice(0, 12);
+}
+
+// Read by index.html and src/data.ts, which add it to every data URL.
+process.env.VITE_DATA_VERSION = dataVersion();
 
 const TYPES: Record<string, string> = {
   ".json": "application/json",

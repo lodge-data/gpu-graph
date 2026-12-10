@@ -14,6 +14,8 @@ export * from "./edgeArrows.ts";
 export * from "./edgeView.ts";
 export * from "./fit.ts";
 export * from "./format.ts";
+export { percentile } from "./frames.ts";
+export { Glow, GLOW_LAYER_ID, type GlowEffect } from "./glow.ts";
 export * from "./labels.ts";
 export * from "./lasso.ts";
 export * from "./overlay.ts";

@@ -2,10 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   VIEWPORT_TILE_CACHE_LIMIT,
+  VIEWPORT_TILE_CACHE_MAX_ITEMS,
   applyViewportTileResponse,
   createViewportTileStore,
   evictViewportTiles,
+  quantizeProjectionTile,
   recordViewportTileRequest,
+  tileServesView,
 } from "../src/streaming/tiles.ts";
 
 /**
@@ -204,5 +207,39 @@ describe("viewport tile store: request order vs response order", () => {
     applyViewportTileResponse(store, "other-2", "data", 2);
 
     expect(store.data.has("wide")).toBe(true);
+  });
+});
+
+describe("a cache of very large windows", () => {
+  it("drops windows past the total size, oldest first, and never the one on screen", () => {
+    const store = createViewportTileStore<number>();
+    const half = VIEWPORT_TILE_CACHE_MAX_ITEMS / 2;
+    const load = (key: string, items: number) => {
+      recordViewportTileRequest(store, key);
+      applyViewportTileResponse(store, key, items, VIEWPORT_TILE_CACHE_LIMIT, (value) => value);
+      return [...store.data.keys()];
+    };
+
+    expect(load("a", half)).toEqual(["a"]);
+    expect(load("b", half)).toEqual(["a", "b"]);
+    expect(load("c", 1)).toEqual(["b", "c"]);
+    expect(load("huge", half * 8)).toEqual(["huge"]);
+  });
+});
+
+describe("tileServesView", () => {
+  const view = { minX: -50, minY: -50, maxX: 50, maxY: 50 };
+  const tile = quantizeProjectionTile(view);
+  const around = (x: number, half: number) => ({ minX: x - half, minY: -half, maxX: x + half, maxY: half });
+
+  it.each([
+    ["the view it was made for", view, true],
+    ["a pan that stays inside", around(50, 50), true],
+    ["a pan past its edge", around(60, 50), false],
+    ["one zoom level closer", around(0, 25), true],
+    ["more than one zoom level closer", around(0, 24), false],
+    ["a zoom out past its edge", around(0, 110), false],
+  ])("for %s: %s", (_, bounds, serves) => {
+    expect(tileServesView(tile, bounds)).toBe(serves);
   });
 });

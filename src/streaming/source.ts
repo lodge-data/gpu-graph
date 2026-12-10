@@ -35,6 +35,10 @@ export interface GraphWindow {
   edges: Uint32Array;
   /** True when the box held more nodes than the budget allowed. */
   hasMore: boolean;
+  /** True when the window holds every node in its box and every edge the
+   *  source has between them, so a view inside the box needs no new window
+   *  until it is much closer. Leave it out when that is not certain. */
+  isComplete?: boolean;
 }
 
 export interface GraphWindowRequest {
@@ -227,6 +231,7 @@ export function createInMemoryWindowSource(
       // A right-sized copy for the same reason: the window is cached.
       edges: edgeOut.slice(0, edgeFill),
       hasMore,
+      isComplete: !hasMore && edgeFill / 2 < maxEdges,
     };
   };
 

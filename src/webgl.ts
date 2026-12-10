@@ -18,6 +18,20 @@
  * non-DOM environment (returns ``false``).
  */
 export function isWebglAvailable(): boolean {
+  return probeWebgl(() => true);
+}
+
+/** True when this browser can add light up in a floating-point buffer, which
+ *  ``GpuGraph``'s ``glow`` needs. */
+export function isGlowAvailable(): boolean {
+  return probeWebgl(
+    (gl) =>
+      gl instanceof WebGL2RenderingContext &&
+      (gl.getExtension("EXT_color_buffer_float") ?? gl.getExtension("EXT_color_buffer_half_float")) !== null,
+  );
+}
+
+function probeWebgl(check: (gl: WebGL2RenderingContext | WebGLRenderingContext) => boolean): boolean {
   if (typeof document === "undefined") return false;
   try {
     const canvas = document.createElement("canvas");
@@ -25,13 +39,14 @@ export function isWebglAvailable(): boolean {
       canvas.getContext("webgl2") ??
       (canvas.getContext("webgl") as WebGLRenderingContext | null);
     if (!gl) return false;
+    const passed = check(gl);
     // Release the probe's GL context immediately instead of waiting for GC --
     // browsers cap the number of live WebGL contexts, and we do not want the
     // probe to compete with the real renderer's context.
     const loseContext = gl.getExtension?.("WEBGL_lose_context") as
       { loseContext?: () => void } | null | undefined;
     loseContext?.loseContext?.();
-    return true;
+    return passed;
   } catch {
     return false;
   }

@@ -37,8 +37,6 @@ const COARSEST_ITERATIONS = 400;
 const REFINE_ITERATIONS = 20;
 const REFINE_ALPHA = 0.25;
 const REFINE_ALPHA_DECAY = 0.05;
-const REFINE_DISTANCE_MAX = 400;
-const REFINE_THETA = 1.5;
 const SIBLING_OFFSET = 15;
 const SMALL_COMPONENT_MIN_ITERATIONS = 60;
 const SMALL_COMPONENT_MAX_ITERATIONS = 400;
@@ -117,11 +115,17 @@ interface ForceRun {
   iterations: number;
   alpha: number;
   alphaDecay: number;
-  distanceMax: number;
-  theta: number;
 }
 
-/** One d3 simulation, ticked to completion. Returns x, y per node. */
+/**
+ * One d3 simulation, ticked to completion. Returns x, y per node.
+ *
+ * Repulsion has no distance limit and d3's default accuracy, at every level.
+ * Barnes-Hut drops a whole cell of nodes once its center passes the limit, so
+ * nodes pile up on a circle around each cell, and every finer level scales
+ * those circles up. A large graph came out as a grid of overlapping rings that
+ * had nothing to do with its edges. Coarser accuracy does the same.
+ */
 export function runForce(run: ForceRun): Float64Array {
   const count = run.seeds.length / 2;
   const nodes: SimulationNode[] = new Array(count);
@@ -135,12 +139,9 @@ export function runForce(run: ForceRun): Float64Array {
     };
   }
   if (run.links.length > 0 && run.iterations > 0) {
-    const charge = forceManyBody();
-    if (run.distanceMax > 0) charge.distanceMax(run.distanceMax);
-    if (run.theta > 0) charge.theta(run.theta);
     forceSimulation(nodes, 2)
       .force("link", packedLinkForce(run.links))
-      .force("charge", charge)
+      .force("charge", forceManyBody())
       .force("center", forceCenter())
       .stop()
       .alpha(run.alpha)
@@ -208,8 +209,6 @@ function multilevelPositions(
     iterations: COARSEST_ITERATIONS,
     alpha: 1,
     alphaDecay: D3_ALPHA_DECAY,
-    distanceMax: 0,
-    theta: 0,
   });
   for (let index = hierarchy.levels.length - 1; index >= 0; index -= 1) {
     const level = hierarchy.levels[index];
@@ -220,11 +219,6 @@ function multilevelPositions(
       iterations: REFINE_ITERATIONS,
       alpha: REFINE_ALPHA,
       alphaDecay: REFINE_ALPHA_DECAY,
-      // Global shape is settled by the coarser rungs, so fine levels only
-      // need short-range repulsion. Bounding it keeps a 900k-node tick
-      // affordable in Barnes-Hut.
-      distanceMax: REFINE_DISTANCE_MAX,
-      theta: REFINE_THETA,
     });
   }
   return { positions, levels: hierarchy.levels.length + 1 };
@@ -353,8 +347,6 @@ export function layoutGraph(
         iterations: smallComponentIterations(size),
         alpha: 1,
         alphaDecay: D3_ALPHA_DECAY,
-        distanceMax: 0,
-        theta: 0,
       });
     }
     placeComponent(local, component, centers[index * 2], centers[index * 2 + 1], positions);

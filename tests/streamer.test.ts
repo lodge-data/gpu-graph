@@ -142,4 +142,38 @@ describe("viewport streamer", () => {
     expect(errors).toHaveLength(1);
     expect((errors[0] as Error).message).toBe("server down");
   });
+
+  it("keeps a complete window while the camera stays inside it, and asks again past it", async () => {
+    const { source, requests } = manualSource();
+    const shown: GraphWindow[] = [];
+    const streamer = createViewportStreamer({
+      source,
+      maxNodes: 10,
+      maxEdges: 10,
+      onWindow: (window) => shown.push(window),
+      onError: () => {},
+    });
+    const visit = async (bounds: typeof viewA) => {
+      streamer.update(bounds);
+      await vi.runAllTimersAsync();
+    };
+
+    await visit(viewA);
+    requests[0].resolve({ ...emptyWindow(1), isComplete: true });
+    await vi.runAllTimersAsync();
+    await visit({ minX: 20, minY: 20, maxX: 80, maxY: 80 });
+
+    expect(requests).toHaveLength(1);
+    expect(streamer.isIdle()).toBe(true);
+
+    await visit(viewB);
+    expect(requests).toHaveLength(2);
+
+    // Back inside before the far window arrives: it must not be shown.
+    await visit(viewA);
+    requests[1].resolve(emptyWindow(2));
+    await vi.runAllTimersAsync();
+    expect(shown).toHaveLength(1);
+    expect(streamer.isIdle()).toBe(true);
+  });
 });
