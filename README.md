@@ -48,7 +48,9 @@ rank that is the same everywhere, so zooming feels continuous and a graph of
 any size costs about the same per frame. The source of that window can be a
 file in memory or a query against your own database.
 
-![A 1,000,000-node graph drawn by gpu-graph](docs/screenshot.png)
+![A close view of the quantum exposure map: package hubs such as ethers, zod and @noble/curves with the lines to their dependents](docs/screenshot.png)
+
+*The packages around `ethers`, `zod` and `@noble/curves` in the quantum exposure map, drawn with `glow: true`.*
 
 ## Install
 
