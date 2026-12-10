@@ -56,8 +56,9 @@ file in memory or a query against your own database.
 npm install @lodge-labs/gpu-graph @deck.gl/core @deck.gl/layers
 ```
 
-`@deck.gl/core` and `@deck.gl/layers` 9.3 or newer are peer dependencies. The
-package ships ES modules with TypeScript types. The layout command needs
+`@deck.gl/core` and `@deck.gl/layers` 9.3 or newer are peer dependencies, and
+so is `@luma.gl/engine`, which `@deck.gl/core` already brings in. The package
+ships ES modules with TypeScript types. The layout command needs
 Node 22.6 or newer.
 
 ## Quickstart
@@ -110,6 +111,7 @@ source's extent.
 | `labels` | `true` | Draw decluttered labels for the most important nodes. |
 | `directed` | `false` | Draw arrowheads, on small windows only. |
 | `edgeInk` | 0.22 | Share of the canvas the edge lines may cover. Only edges with an end on screen are drawn, lowest tier and shortest first, until they reach it, so every zoom carries about the same amount of line. Lines longer than 240 px fade with their length, but only as far as the share needs: a sparse view, such as a close zoom where every line runs off screen, draws them unfaded. `null` draws every edge in the window. |
+| `glow` | `false` | Draw nodes and edges as light that adds up, for a dark page. See [Glow](#glow). |
 | `edgeStyle` | none | `(window, a, b) => { tier, color } \| null`. Lower tiers are drawn first and kept when a view is busy. Default: one tier, tinted by the source node. |
 | `edgeLimitForZoom` | no cap | `(zoom) => number \| null`. Most edges drawn at a zoom level. |
 | `onNodeClick`, `onNodeHover` | none | Receive a `GpuGraphNodeEvent` (`id`, `index`, `label`, `x`, `y`) or `null`. |
@@ -129,6 +131,29 @@ Methods:
 | `isSettled()` | True when no window request is waiting or in flight. |
 | `redraw()` | Force a redraw. |
 | `destroy()` | Release the canvas, the WebGL context and pending requests. |
+
+### Glow
+
+Drawn the ordinary way, nodes cover each other, so past a few hundred thousand
+a dense region is a flat carpet. With `glow: true` every node and edge adds
+light to a floating-point buffer and one tone curve maps the sum to the
+screen, so density shows as brightness.
+
+```ts
+new GpuGraph({ container, source, glow: true, maxNodes: 1_000_000, maxEdges: 4_000_000 });
+```
+
+- Color sets hue only. Every color is scaled to the same total light, so a
+  vivid category cannot look more common than it is. Alpha still dims.
+- All of the window's edges are drawn, 150,000 a frame. A moving camera shows
+  an even sample scaled up to the light of the whole set, and a resting one
+  fills in the rest over the next frames. `isSettled()` is true once every
+  edge is in.
+- `edgeInk`, `edgeLimitForZoom` and `directed` do not apply.
+- The canvas stays transparent where nothing shines. Give the container a dark
+  background.
+- A browser without floating-point render targets draws the graph the ordinary
+  way. `isGlowAvailable()` reports which it will be.
 
 ### `GraphWindowSource`
 
@@ -243,18 +268,19 @@ From code:
   per-level stats: `{ levels: [{ level, tiles, edgeFiles, rawBytes,
   writtenBytes, largestFile }], files, writtenBytes }`.
 - `loadTiledWindowSource(manifestUrl, { fetch?, detail?, cacheTiles?,
-  edgeFileLevels?, anchorLevels? })` fetches the manifest and loads tiles
-  relative to it. Levels 0 through `anchorLevels` (default 2, `-1` for none)
-  are loaded whole, and an edge from the box to one of their nodes brings
-  that node into the window, so a close view shows where its edges lead.
-  Each window is cut at one rank: the box's nodes down to the deepest rank
-  every tile in it holds in full. A tile that filled up would otherwise show
-  its most important nodes next to a sparse tile showing all of its own,
+  edgeFileLevels?, anchorLevels?, refineLevels? })` fetches the manifest and
+  loads tiles relative to it. Levels 0 through `anchorLevels` (default 2, `-1`
+  for none) are loaded whole, and an edge from the box to one of their nodes
+  brings that node into the window, so a close view shows where its edges
+  lead. Each window is cut at one rank: the box's nodes down to the deepest
+  rank every tile in it holds in full. A tile that filled up would otherwise
+  show its most important nodes next to a sparse tile showing all of its own,
   with a hard line between them. Where a dense tile keeps that cut shallow,
-  its children inside the box are loaded too, up to three levels deeper, as
-  far as `maxNodes` allows and while the window's tiles fit in `cacheTiles`. A manifest is checked before its tile lists are
-  used: `maxLevel` from 0 to 24, and per level only distinct tile codes that
-  level can hold.
+  its children inside the box are loaded too, up to `refineLevels` (default 3,
+  `Infinity` for no limit) deeper, as far as `maxNodes` allows and while the
+  window's tiles fit in `cacheTiles`. A manifest is checked before its tile
+  lists are used: `maxLevel` from 0 to 24, and per level only distinct tile
+  codes that level can hold.
   `createTiledWindowSource({ manifest, loadTile, ... })` takes your own
   `loadTile(path, signal)`, which returns a file's bytes as stored. Paths
   carry the `.gz` suffix for a gzip pyramid, and the source inflates them.
@@ -340,12 +366,11 @@ Other numbers from the same runs:
 The streamed-window time includes the renderer's 80 ms debounce, which waits
 for the camera to stop before asking for a window.
 
-The 1M layout precompute took about two minutes (115 seconds on a busy
-machine, 135 seconds on an earlier run, 11 coarsening levels, one Node
-process). The 100K layout took 9 seconds. The graph is synthetic: about 500 communities with
-Zipf-distributed sizes, preferential attachment inside each one, and 4% of
-edges bridging nearby communities. `npm run layout -- --synthetic 1000000`
-regenerates it from a seed.
+The 1M layout precompute took 308 seconds and the 100K layout 20 seconds, in
+one Node process (11 and 8 coarsening levels, measured 2026-12-10). The graph
+is synthetic: about 500 communities with Zipf-distributed sizes, preferential
+attachment inside each one, and 4% of edges bridging nearby communities. `npm
+run layout -- --synthetic 1000000` regenerates it from a seed.
 
 ### Reproduce the benchmark
 
@@ -375,7 +400,7 @@ throttle instead of the renderer.
 - **No graph algorithms.** Search, paths, communities and metrics belong in
   your own code or your backend.
 - **Layout cost.** The precompute is single-threaded Node. The 1M-node,
-  2M-edge test graph takes about two minutes and peaks at 1.9 GB of memory.
+  2M-edge test graph takes about five minutes and peaks at 1.9 GB of memory.
 - **Labels are plain text** drawn by deck.gl's text layer, with no rich
   formatting.
 

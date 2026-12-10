@@ -42,9 +42,22 @@ change the API.
 - `edgeStyle(window, a, b)` on `GpuGraph` and `buildWindowScene` gives each
   edge a tier and a color. `WindowScene.edgeTiers` holds the tiers.
 - `selectViewEdges` and `clippedLength`, the edge choice on its own.
+- The `glow` option on `GpuGraph` draws nodes and edges as light that adds up
+  in a floating-point buffer, so density shows as brightness. `Glow` is the
+  same thing for callers composing their own canvas, and `isGlowAvailable()`
+  reports whether the browser supports it. `@luma.gl/engine`, which
+  `@deck.gl/core` already depends on, is now a peer dependency.
+- The tiled source's `refineLevels` option: how many levels deeper than the
+  view a dense tile may be refined. Default 3, `Infinity` for no limit.
 
 ### Fixed
 
+- The layout no longer draws rings. Refinement cut off repulsion at a fixed
+  distance, which piled nodes up on circles that no edge explained. Repulsion
+  now acts at any distance, with d3-force's default accuracy. Layouts come out
+  different from 0.2.0's, so recompute any you keep.
+- The tiled source loads a tile's overflow edges at the deepest level too.
+  They were left out there, so a fully zoomed view missed edges.
 - The tiled source refuses a manifest whose tile lists name more tiles than
   a level holds, codes outside the level, or repeated codes, before any of
   them becomes a tile URL.
