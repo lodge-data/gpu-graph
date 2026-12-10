@@ -20,7 +20,7 @@
  */
 
 import { boundsContain, type ViewportBounds } from "./bounds.ts";
-import type { WindowScene } from "./scene.ts";
+import { gatherEdges, type WindowScene } from "./scene.ts";
 
 /** How far past each side of the view an edge's end may be, as a share of the
  *  view's width or height, and still count as on screen. The renderer
@@ -244,27 +244,15 @@ export function selectViewEdges(scene: WindowScene, options: EdgeViewOptions): E
   }
 
   const edges = orderScratch.slice(0, drawn);
-  const edgeSourcePositions = new Float32Array(drawn * 3);
-  const edgeTargetPositions = new Float32Array(drawn * 3);
-  const edgeColors = new Uint8ClampedArray(drawn * 4);
-  const edgeWidths = new Float32Array(drawn);
+  const gathered = gatherEdges(scene, edges);
   const edgeTiers = new Uint8Array(drawn);
   for (let index = 0; index < drawn; index += 1) {
     const edge = edges[index];
-    const s = edge * 3;
-    for (let axis = 0; axis < 3; axis += 1) {
-      edgeSourcePositions[index * 3 + axis] = source[s + axis];
-      edgeTargetPositions[index * 3 + axis] = target[s + axis];
-    }
-    for (let channel = 0; channel < 3; channel += 1) {
-      edgeColors[index * 4 + channel] = scene.edgeColors[edge * 4 + channel];
-    }
-    edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthScratch[edge], fadeFloor);
-    edgeWidths[index] = scene.edgeWidths[edge];
+    gathered.edgeColors[index * 4 + 3] = scene.edgeColors[edge * 4 + 3] * fadeFor(lengthScratch[edge], fadeFloor);
     edgeTiers[index] = scene.edgeTiers[edge];
   }
   return {
-    scene: { ...scene, edgeSourcePositions, edgeTargetPositions, edgeColors, edgeWidths, edgeTiers },
+    scene: { ...scene, ...gathered, edgeTiers },
     opacity,
     source: scene,
     edges,

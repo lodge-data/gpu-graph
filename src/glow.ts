@@ -24,17 +24,17 @@
  */
 
 import {
+  COORDINATE_SYSTEM,
   _LayersPass as LayersPass,
   Layer,
   type Effect,
   type LayerContext,
   type LayersPassRenderOptions,
-  type UpdateParameters,
 } from "@deck.gl/core";
 import { LineLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { Model } from "@luma.gl/engine";
-import { binaryLayerData, EDGE_LAYER_ID, NODE_LAYER_ID, NODE_RADIUS_MAX_PX } from "./layers.ts";
-import type { GpuGraphScene } from "./scene.ts";
+import { binaryLayerData, EDGE_LAYER_ID, edgeLayerData, NODE_LAYER_ID, NODE_RADIUS_MAX_PX } from "./layers.ts";
+import { gatherEdges, type GpuGraphScene, type SceneEdges } from "./scene.ts";
 
 export const GLOW_LAYER_ID = "network-binary-gpu-glow";
 const GLOW_PASS = "gpu-graph-glow";
@@ -48,7 +48,7 @@ export const GLOW_LABEL_COLOR: [number, number, number, number] = [255, 255, 255
 
 /** Smallest radius of a node's soft disc. Smaller than an ordinary node's
  *  floor: light adds up, so small dots stay visible where they are many. */
-export const GLOW_NODE_RADIUS_MIN_PX = 1.6;
+const GLOW_NODE_RADIUS_MIN_PX = 1.6;
 
 const ADD_LIGHT = {
   depthWriteEnabled: false,
@@ -117,23 +117,9 @@ export function exposureCount(scene: GpuGraphScene): number {
 
 /** Edges ``exposure``, ``exposure + count``, ``exposure + 2 * count`` and so
  *  on: with edges in order of importance, an even sample of every kind. */
-export function edgeExposure(scene: GpuGraphScene, exposure: number, count: number) {
+export function edgeExposure(scene: SceneEdges, exposure: number, count: number): SceneEdges {
   const length = Math.max(0, Math.ceil((scene.edgeWidths.length - exposure) / count));
-  const source = new Float32Array(length * 3);
-  const target = new Float32Array(length * 3);
-  const colors = new Uint8ClampedArray(length * 4);
-  const widths = new Float32Array(length);
-  for (let out = 0, edge = exposure; out < length; out += 1, edge += count) {
-    for (let axis = 0; axis < 3; axis += 1) {
-      source[out * 3 + axis] = scene.edgeSourcePositions[edge * 3 + axis];
-      target[out * 3 + axis] = scene.edgeTargetPositions[edge * 3 + axis];
-    }
-    for (let channel = 0; channel < 4; channel += 1) {
-      colors[out * 4 + channel] = scene.edgeColors[edge * 4 + channel];
-    }
-    widths[out] = scene.edgeWidths[edge];
-  }
-  return { length, source, target, colors, widths };
+  return gatherEdges(scene, Uint32Array.from({ length }, (_, at) => exposure + at * count));
 }
 
 /** The scene's nodes, giving ``1 / exposures`` of their light: they are drawn
@@ -149,7 +135,7 @@ function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
         getFillColor: { value: scene.nodeFillColors, size: 4 },
       },
     }),
-    coordinateSystem: "cartesian",
+    coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
     // deck.gl applies a 2.2 gamma to opacity. Light is linear.
     opacity: (1 / exposures) ** 2.2,
     radiusUnits: "common",
@@ -164,20 +150,11 @@ function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
 
 /** One exposure of the scene's edges. */
 function createGlowEdgeLayer(scene: GpuGraphScene, exposure: number, exposures: number) {
-  const { length, source, target, colors, widths } = edgeExposure(scene, exposure, exposures);
   return new GlowEdgeLayer({
     id: `${EDGE_LAYER_ID}-${exposure}`,
     exposure,
-    data: binaryLayerData({
-      length,
-      attributes: {
-        getSourcePosition: { value: source, size: 3 },
-        getTargetPosition: { value: target, size: 3 },
-        getColor: { value: colors, size: 4 },
-        getWidth: { value: widths, size: 1 },
-      },
-    }),
-    coordinateSystem: "cartesian",
+    data: edgeLayerData(edgeExposure(scene, exposure, exposures)),
+    coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
     widthUnits: "pixels",
     pickable: false,
     parameters: ADD_LIGHT,
@@ -213,7 +190,7 @@ export class GlowEffect implements Effect {
   private pass: LayersPass | null = null;
   private target: { light: Texture; framebuffer: Framebuffer } | null = null;
   /** Zero until there is a scene to draw. */
-  private exposures = 0;
+  exposures = 0;
   /** Exposures in the buffer now, and the camera they were drawn for. */
   private exposed = 0;
   private camera: readonly number[] = [];
@@ -277,7 +254,7 @@ export class GlowEffect implements Effect {
       format: "rgba16float",
       width,
       height,
-      mipLevels: Math.floor(Math.log2(Math.max(width, height))) + 1,
+      mipLevels: device.getMipLevelCount(width, height),
       sampler: { minFilter: "linear", magFilter: "linear", mipmapFilter: "linear" },
     });
     const framebuffer = device.createFramebuffer({ id: "gpu-graph-glow", width, height, colorAttachments: [light] });
@@ -388,10 +365,6 @@ class GlowLayer extends Layer<GlowLayerProps> {
     });
   }
 
-  override shouldUpdateState({ changeFlags }: UpdateParameters<this>): boolean {
-    return Boolean(changeFlags.propsChanged);
-  }
-
   /** The tone map uses none of deck.gl's shader modules. */
   override setShaderModuleProps(): void {}
 
@@ -401,36 +374,33 @@ class GlowLayer extends Layer<GlowLayerProps> {
     this.state.model.shaderInputs.setProps({ glow: { gain: this.props.effect.gain } });
     this.state.model.setBindings({ light });
     this.state.model.draw(renderPass);
-  }
-
-  override finalizeState(context: LayerContext): void {
-    super.finalizeState(context);
-    this.state.model.destroy();
+    if (this.props.effect.isDeveloping) this.setNeedsRedraw();
   }
 }
 
-/** A renderer's glow: the effect for its canvas and the layers of its scene. */
+/** A renderer's glow: the effect for its canvas and the layers of its scene.
+ *  While ``hasMoreLayers``, hand deck ``layers`` again after each frame. */
 export class Glow {
   readonly effect = new GlowEffect();
   private readonly toneMap = new GlowLayer({ id: GLOW_LAYER_ID, effect: this.effect });
   /** One scene's layers, its edge exposures made one a frame. */
-  private drawn: { scene: GpuGraphScene; exposures: number; nodes: Layer; edges: Layer[] } | null = null;
+  private drawn: { scene: GpuGraphScene; nodes: Layer; edges: Layer[] } | null = null;
 
   /** The scene as light. Each call adds one edge exposure until the scene has
    *  them all, so a large window is uploaded over many frames. */
   layers(scene: GpuGraphScene): Layer[] {
     if (this.drawn?.scene !== scene) {
       const exposures = exposureCount(scene);
-      this.drawn = { scene, exposures, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
+      this.drawn = { scene, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
       this.effect.restart(exposures);
     }
-    const { exposures, nodes, edges } = this.drawn;
-    if (edges.length < exposures) edges.push(createGlowEdgeLayer(scene, edges.length, exposures));
+    const { nodes, edges } = this.drawn;
+    if (this.hasMoreLayers) edges.push(createGlowEdgeLayer(scene, edges.length, this.effect.exposures));
     return [...edges, nodes, this.toneMap];
   }
 
   /** True while the scene still has exposures ``layers`` has not made. */
   get hasMoreLayers(): boolean {
-    return this.drawn !== null && this.drawn.edges.length < this.drawn.exposures;
+    return this.drawn !== null && this.drawn.edges.length < this.effect.exposures;
   }
 }

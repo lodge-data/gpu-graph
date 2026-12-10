@@ -10,7 +10,7 @@ import {
   SELECTED_NODE_COLOR,
   TRANSPARENT,
 } from "./colors.ts";
-import type { GpuGraphScene } from "./scene.ts";
+import type { GpuGraphScene, SceneEdges } from "./scene.ts";
 
 export const NODE_LAYER_ID = "network-binary-gpu-nodes";
 export const EDGE_LAYER_ID = "network-binary-gpu-edges";
@@ -161,19 +161,23 @@ export function createNodeLayer(
   });
 }
 
+export function edgeLayerData(edges: SceneEdges) {
+  return binaryLayerData({
+    length: edges.edgeWidths.length,
+    attributes: {
+      getSourcePosition: { value: edges.edgeSourcePositions, size: 3 },
+      getTargetPosition: { value: edges.edgeTargetPositions, size: 3 },
+      getColor: { value: edges.edgeColors, size: 4 },
+      getWidth: { value: edges.edgeWidths, size: 1 },
+    },
+  });
+}
+
 export function createEdgeLayer(scene: GpuGraphScene, opacity = 1) {
   return new LineLayer({
     id: EDGE_LAYER_ID,
     opacity,
-    data: binaryLayerData({
-      length: scene.edgeWidths.length,
-      attributes: {
-        getSourcePosition: { value: scene.edgeSourcePositions, size: 3 },
-        getTargetPosition: { value: scene.edgeTargetPositions, size: 3 },
-        getColor: { value: scene.edgeColors, size: 4 },
-        getWidth: { value: scene.edgeWidths, size: 1 },
-      },
-    }),
+    data: edgeLayerData(scene),
     coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
     widthUnits: "pixels",
     pickable: false,

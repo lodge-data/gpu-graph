@@ -29,24 +29,24 @@ describe("edgeExposure", () => {
 
     const exposures = [0, 1, 2].map((index) => edgeExposure(scene, index, 3));
 
-    expect(exposures.map(({ length }) => length)).toEqual([4, 3, 3]);
-    expect(exposures.flatMap(({ widths }) => [...widths]).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    expect([...exposures[1].source]).toEqual([1, 1, 1, 4, 4, 4, 7, 7, 7]);
-    expect([...exposures[1].colors]).toEqual(Array(12).fill(96));
+    expect(exposures.map(({ edgeWidths }) => edgeWidths.length)).toEqual([4, 3, 3]);
+    expect(exposures.flatMap(({ edgeWidths }) => [...edgeWidths]).sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect([...exposures[1].edgeSourcePositions]).toEqual([1, 1, 1, 4, 4, 4, 7, 7, 7]);
+    expect([...exposures[1].edgeColors]).toEqual(Array(12).fill(96));
   });
 
   it("gives a scene without edges one empty exposure, so its nodes are still drawn", () => {
     const scene = sceneWithEdges(0);
 
     expect(exposureCount(scene)).toBe(1);
-    expect(edgeExposure(scene, 0, 1).length).toBe(0);
+    expect(edgeExposure(scene, 0, 1).edgeWidths.length).toBe(0);
   });
 
   it("never puts more than EXPOSURE_EDGES edges in one exposure", () => {
     const scene = sceneWithEdges(EXPOSURE_EDGES + 1);
 
     expect(exposureCount(scene)).toBe(2);
-    expect(edgeExposure(scene, 0, 2).length).toBeLessThanOrEqual(EXPOSURE_EDGES);
+    expect(edgeExposure(scene, 0, 2).edgeWidths.length).toBeLessThanOrEqual(EXPOSURE_EDGES);
   });
 });
 

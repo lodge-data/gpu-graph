@@ -40,7 +40,7 @@ import {
   type LabelAnchor,
 } from "./labels.ts";
 import { FrameTimer } from "./frames.ts";
-import { Glow, GLOW_LABEL_COLOR, GLOW_NODE_RADIUS_MIN_PX } from "./glow.ts";
+import { Glow, GLOW_LABEL_COLOR } from "./glow.ts";
 import {
   AMBIENT_LABEL_BUDGET,
   createEdgeArrowLayer,
@@ -381,15 +381,11 @@ export class GpuGraph {
 
   private recordFrame(): void {
     this.frames.record(performance.now());
-    if (this.glow?.effect.isDeveloping) requestAnimationFrame(() => this.developGlow());
-  }
-
-  /** Draw the next frame of a glow picture that is not complete yet, making
-   *  the next edge exposure if this scene has not needed it before. */
-  private developGlow(): void {
-    if (this.destroyed || !this.glow?.effect.isDeveloping) return;
-    if (this.glow.hasMoreLayers) this.renderLayers();
-    else this.redraw();
+    if (this.glow?.hasMoreLayers) {
+      requestAnimationFrame(() => {
+        if (!this.destroyed) this.renderLayers();
+      });
+    }
   }
 
   private measure(): void {
@@ -595,7 +591,7 @@ export class GpuGraph {
       anchor: ({ index, box }): LabelAnchor => {
         const radiusPx = Math.min(
           NODE_RADIUS_MAX_PX,
-          Math.max(this.glow ? GLOW_NODE_RADIUS_MIN_PX : NODE_RADIUS_MIN_PX, scene.nodeRadii[index] * scale),
+          Math.max(NODE_RADIUS_MIN_PX, scene.nodeRadii[index] * scale),
         );
         return {
           x: scene.nodePositions[index * 3] * scale,

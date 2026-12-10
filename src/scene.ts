@@ -38,6 +38,34 @@ export interface GpuGraphScene {
   edgeWidths: Float32Array;
 }
 
+/** The arrays an edge layer draws from. */
+export type SceneEdges = Pick<
+  GpuGraphScene,
+  "edgeSourcePositions" | "edgeTargetPositions" | "edgeColors" | "edgeWidths"
+>;
+
+/** Copies of the arrays of ``edges`` (indices into the scene's), in that
+ *  order. */
+export function gatherEdges(scene: SceneEdges, edges: Uint32Array): SceneEdges {
+  const count = edges.length;
+  const edgeSourcePositions = new Float32Array(count * 3);
+  const edgeTargetPositions = new Float32Array(count * 3);
+  const edgeColors = new Uint8ClampedArray(count * 4);
+  const edgeWidths = new Float32Array(count);
+  for (let index = 0; index < count; index += 1) {
+    const edge = edges[index];
+    for (let axis = 0; axis < 3; axis += 1) {
+      edgeSourcePositions[index * 3 + axis] = scene.edgeSourcePositions[edge * 3 + axis];
+      edgeTargetPositions[index * 3 + axis] = scene.edgeTargetPositions[edge * 3 + axis];
+    }
+    for (let channel = 0; channel < 4; channel += 1) {
+      edgeColors[index * 4 + channel] = scene.edgeColors[edge * 4 + channel];
+    }
+    edgeWidths[index] = scene.edgeWidths[edge];
+  }
+  return { edgeSourcePositions, edgeTargetPositions, edgeColors, edgeWidths };
+}
+
 /** A scene built from a window, plus what an interaction layer needs. */
 export interface WindowScene extends GpuGraphScene {
   /** The window's stable node ids, index-aligned with the scene. */

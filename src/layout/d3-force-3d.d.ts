@@ -17,9 +17,6 @@ declare module "d3-force-3d" {
     ) => void;
   }
 
-  export interface ManyBodyForce extends Force {
-  }
-
   export interface Simulation {
     force(name: string, force: Force): Simulation;
     stop(): Simulation;
@@ -33,6 +30,6 @@ declare module "d3-force-3d" {
     nodes: SimulationNode[],
     dimensions: number,
   ): Simulation;
-  export function forceManyBody(): ManyBodyForce;
+  export function forceManyBody(): Force;
   export function forceCenter(): Force;
 }
