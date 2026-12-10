@@ -46,7 +46,7 @@ try {
         .og-site { margin: 0; color: var(--muted); font-size: 15px; font-weight: 500; }
         .og h1 { margin: 14px 0 0; font-size: 34px; line-height: 1.16; }
         .og-count { margin: 22px 0 0; color: var(--muted); font-size: 18px; line-height: 1.4; }
-        .og-count strong { display: block; color: var(--ember); font-size: 44px; line-height: 1.1; font-weight: 600; }
+        .og-count strong { display: block; color: var(--paper); font-size: 44px; line-height: 1.1; font-weight: 600; }
         .og-foot { display: flex; align-items: center; gap: 10px; margin: auto 0 0; font-size: 16px; font-weight: 500; }
       `;
       document.head.append(style);

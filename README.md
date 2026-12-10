@@ -6,7 +6,7 @@
 
 Draw and explore million-node graphs in the browser at full frame rate.
 
-[![The quantum exposure map: 915,530 npm and PyPI packages drawn with gpu-graph, zoomed and searched](docs/quantum-map.gif)](https://quantum.lodgelabs.ai)
+[![The quantum exposure map: 915,530 npm and PyPI packages drawn with gpu-graph, zoomed and searched](docs/quantum-map.webp)](https://quantum.lodgelabs.ai)
 
 **See it live:** the [quantum exposure map](https://quantum.lodgelabs.ai) draws
 915,530 npm and PyPI packages and the dependency paths from each one to RSA or
