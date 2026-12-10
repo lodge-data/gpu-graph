@@ -22,6 +22,7 @@ describe("in-memory window source", () => {
     const window = await source.fetchWindow({ bounds: everywhere, maxNodes: 3, maxEdges: 10 });
     expect([...window.ids]).toEqual([102, 100, 104]);
     expect(window.hasMore).toBe(true);
+    expect(window.isComplete).toBe(false);
     // Edges among the selected nodes only: none of 0-2, 2-4, 0-4 exist.
     expect(window.edgeCount).toBe(0);
   });
@@ -35,6 +36,7 @@ describe("in-memory window source", () => {
     });
     expect([...window.ids]).toEqual([102, 101, 103]);
     expect(window.hasMore).toBe(false);
+    expect(window.isComplete).toBe(true);
     const pairs = [];
     for (let edge = 0; edge < window.edgeCount; edge += 1) {
       pairs.push([window.ids[window.edges[edge * 2]], window.ids[window.edges[edge * 2 + 1]]].sort());

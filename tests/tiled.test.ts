@@ -189,6 +189,7 @@ describe("tiled window source", () => {
     expect(requested).toEqual([tilePath(0, 0, 0)]);
     expect(window.nodeCount).toBe(50);
     expect(window.hasMore).toBe(true);
+    expect(window.isComplete).toBe(false);
     const ranks = [...window.ids].map((id) => graph.lodRank[(id - 1_000_000) / 3]);
     expect(ranks).toEqual(Array.from({ length: 50 }, (_, rank) => rank));
     expect(window.labelAt?.(0)).toBe(`n${(window.ids[0] - 1_000_000) / 3}`);
@@ -355,7 +356,7 @@ describe("tiled window source", () => {
       maxNodes: 100_000,
       maxEdges: 100_000,
     };
-    const { source } = servedFrom(split, { detail: 1, anchorLevels: -1, edgeFileLevels: -Infinity, refineLevels: Infinity });
+    const { source } = servedFrom(split, { detail: 1, anchorLevels: -1, edgeFileLevels: 0, refineLevels: Infinity });
 
     const actual = await source.fetchWindow(request);
 
@@ -363,6 +364,7 @@ describe("tiled window source", () => {
     expect([...actual.ids]).toEqual([...expected.ids]);
     expect(edgeSet(actual)).toEqual(edgeSet(expected));
     expect(actual.hasMore).toBe(false);
+    expect(actual.isComplete).toBe(true);
   });
 
   it("fetches a shared tile once and survives one waiter aborting", async () => {

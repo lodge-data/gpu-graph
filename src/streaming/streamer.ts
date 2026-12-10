@@ -21,6 +21,7 @@ import {
   projectionTileKey,
   quantizeProjectionTile,
   recordViewportTileRequest,
+  tileServesView,
   VIEWPORT_TILE_CACHE_LIMIT,
 } from "./tiles.ts";
 
@@ -67,10 +68,21 @@ export function createViewportStreamer(
   let last: ViewportBounds | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inflight: AbortController | null = null;
-  let shownKey: string | null = null;
+  let shown: { key: string; tile: ViewportBounds; window: GraphWindow } | null = null;
   let destroyed = false;
 
+  const show = (key: string, tile: ViewportBounds, window: GraphWindow) => {
+    shown = { key, tile, window };
+    options.onWindow(window);
+  };
+
   const request = (bounds: ViewportBounds) => {
+    if (shown?.window.isComplete && tileServesView(shown.tile, bounds)) {
+      recordViewportTileRequest(store, shown.key);
+      inflight?.abort();
+      inflight = null;
+      return;
+    }
     const tile = quantizeProjectionTile(bounds);
     const key = projectionTileKey(tile);
     recordViewportTileRequest(store, key);
@@ -79,10 +91,7 @@ export function createViewportStreamer(
       // A cached tile supersedes whatever is in flight: the camera came back.
       inflight?.abort();
       inflight = null;
-      if (shownKey !== key) {
-        shownKey = key;
-        options.onWindow(cached);
-      }
+      if (shown?.key !== key) show(key, tile, cached);
       return;
     }
     inflight?.abort();
@@ -93,11 +102,10 @@ export function createViewportStreamer(
       .fetchWindow({ bounds: tile, maxNodes, maxEdges, signal: controller.signal })
       .then((window) => {
         if (destroyed || requestStore !== store) return;
-        applyViewportTileResponse(store, key, window, cacheLimit);
+        applyViewportTileResponse(store, key, window, cacheLimit, (cached) => cached.nodeCount + cached.edgeCount);
         if (store.latestKey !== key) return;
         if (inflight === controller) inflight = null;
-        shownKey = key;
-        options.onWindow(window);
+        show(key, tile, window);
       })
       .catch((error: unknown) => {
         if (destroyed || isAbortError(error)) return;
@@ -132,7 +140,7 @@ export function createViewportStreamer(
       inflight?.abort();
       inflight = null;
       store = createViewportTileStore<GraphWindow>();
-      shownKey = null;
+      shown = null;
       if (last && !destroyed) request(last);
     },
     destroy() {

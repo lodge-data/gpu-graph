@@ -65,7 +65,7 @@ export async function loadGraphSource(detail: number): Promise<GraphWindowSource
     detail,
     // Everything in view, as deep as the node budget goes, with every edge
     // and room to keep every tile: the whole pyramid is about 33 MB.
-    edgeFileLevels: -Infinity,
+    edgeFileLevels: 0,
     refineLevels: Infinity,
     cacheTiles: 4096,
     loadTile: async (path, signal) => {
