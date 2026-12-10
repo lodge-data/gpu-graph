@@ -29,8 +29,8 @@ export const BUCKET_COLORS: ReadonlyArray<readonly [number, number, number, numb
   [255, 122, 41, 255],
   [255, 176, 46, 255],
   [240, 214, 92, 255],
-  [196, 190, 140, 230],
-  [92, 108, 140, 200],
+  [196, 190, 140, 255],
+  [84, 122, 224, 255],
 ];
 
 export function bucketOf(distance: number): number {

@@ -63,6 +63,11 @@ export async function loadGraphSource(detail: number): Promise<GraphWindowSource
   return createTiledWindowSource({
     manifest: await loadManifest(),
     detail,
+    // Everything in view, as deep as the node budget goes, with every edge
+    // and room to keep every tile: the whole pyramid is about 33 MB.
+    edgeFileLevels: -Infinity,
+    refineLevels: Infinity,
+    cacheTiles: 4096,
     loadTile: async (path, signal) => {
       const response = await fetch(`${DATA}/tiles/${path}`, { signal });
       if (!response.ok) throw new Error(`Tile ${path}: HTTP ${response.status}`);

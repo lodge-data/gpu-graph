@@ -2,6 +2,8 @@
    and faces as the Lodge app's `.dark` block. */
 :root {
   --ink: #282828;
+  /* The map is drawn as light, which needs a darker ground than the panel. */
+  --sky: #07080c;
   --ink-raised: #2d2d2d;
   --ink-hover: #404040;
   --ink-line: #494949;
@@ -40,6 +42,7 @@ body {
 #graph {
   position: fixed;
   inset: 0;
+  background: var(--sky);
   touch-action: none;
 }
 

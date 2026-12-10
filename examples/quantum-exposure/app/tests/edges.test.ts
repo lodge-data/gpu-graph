@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GraphWindow } from "../../../../src/index.ts";
 import { BUCKET_COLORS, UNEXPOSED_BUCKET } from "../../pipeline/exposure.ts";
-import { CONTEXT_EDGE_COLOR, EXPOSURE_EDGE_ALPHA, exposureEdgeStyle } from "../src/edges.ts";
+import { EDGE_ALPHA, exposureEdgeStyle } from "../src/edges.ts";
 
 function windowWith(categories: number[]): GraphWindow {
   return {
@@ -21,13 +21,14 @@ describe("exposureEdgeStyle", () => {
 
   it("draws an edge between two exposed packages first, in its farther end's color", () => {
     const [r, g, b] = BUCKET_COLORS[3];
-    expect(exposureEdgeStyle(window, 0, 2)).toEqual({ tier: 0, color: [r, g, b, EXPOSURE_EDGE_ALPHA] });
+    expect(exposureEdgeStyle(window, 0, 2)).toEqual({ tier: 0, color: [r, g, b, EDGE_ALPHA] });
     expect(exposureEdgeStyle(window, 2, 1)?.color.slice(0, 3)).toEqual([r, g, b]);
   });
 
-  it("draws an edge that touches an unexposed package after, as gray context", () => {
-    expect(exposureEdgeStyle(window, 1, 3)).toEqual({ tier: 1, color: CONTEXT_EDGE_COLOR });
-    expect(exposureEdgeStyle(window, 3, 0)).toEqual({ tier: 1, color: CONTEXT_EDGE_COLOR });
+  it("draws an edge that touches an unexposed package after, in the no-path color and just as bright", () => {
+    const [r, g, b] = BUCKET_COLORS[UNEXPOSED_BUCKET];
+    expect(exposureEdgeStyle(window, 1, 3)).toEqual({ tier: 1, color: [r, g, b, EDGE_ALPHA] });
+    expect(exposureEdgeStyle(window, 3, 0)).toEqual({ tier: 1, color: [r, g, b, EDGE_ALPHA] });
   });
 
   it("leaves a window without categories to the default style", () => {

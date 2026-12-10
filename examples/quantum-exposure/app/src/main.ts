@@ -154,6 +154,8 @@ async function startGraph(): Promise<void> {
     maxNodes: phone ? 30_000 : 120_000,
     maxEdges: phone ? 30_000 : 160_000,
     edgeStyle: exposureEdgeStyle,
+    glow: true,
+    onWindow: phone ? undefined : drawEverything,
     onNodeClick: (node) => {
       if (node) void showNode(node.id, true);
     },
@@ -163,6 +165,13 @@ async function startGraph(): Promise<void> {
   // Development only (Vite drops this branch from builds): lets a capture
   // script put the camera at an exact view.
   if (import.meta.env.DEV) Object.assign(window, { quantumGraph: graph });
+}
+
+/** The first view draws the most important packages within a second or two.
+ *  Then draw every package and edge in view, which is what the glow shows
+ *  best and a few times the download. */
+function drawEverything(): void {
+  graph?.setBudget(1_000_000, 4_000_000);
 }
 
 /** The home bounds framed in the part of the canvas the panel leaves free. */
