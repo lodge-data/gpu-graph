@@ -116,15 +116,26 @@ export function compareLabelRank(a: LabelRank, b: LabelRank): number {
 export const LABEL_FONT_FAMILY = "Monaco, monospace";
 export const LABEL_LINE_HEIGHT = 1;
 
-/** TextLayer props every label layer shares: the face above, an SDF atlas
- *  sized for crisp text at any zoom, glyphs added as new text needs them,
- *  and text centred under its anchor, flat in screen space. */
+/**
+ * TextLayer props every label layer shares: the face above, an SDF atlas,
+ * glyphs added as new text needs them, and text centred under its anchor,
+ * flat in screen space.
+ *
+ * The atlas is kept close to the size labels are drawn at. Shrinking it
+ * samples mipmaps, which average distances rather than ink, and that erases
+ * strokes a few texels wide: from a 64 px atlas, hyphens vanished on ratio-1
+ * displays. ``smoothing`` times ``radius`` is half the width of the edge
+ * ramp, about half a screen pixel for graph labels there. ``cutoff`` is under
+ * deck.gl's 0.25 to give back the weight the filtering still costs. Turning
+ * ``sdf`` off is not a way out: deck.gl then crops each glyph to its ink, and
+ * a hyphen's quad is too thin to cover a pixel reliably.
+ */
 export const LABEL_TEXT_PROPS = {
   fontFamily: LABEL_FONT_FAMILY,
   lineHeight: LABEL_LINE_HEIGHT,
   sizeUnits: "pixels",
   characterSet: "auto",
-  fontSettings: { sdf: true, fontSize: 64, buffer: 8, radius: 12, cutoff: 0.25 },
+  fontSettings: { sdf: true, fontSize: 24, buffer: 4, radius: 6, cutoff: 0.22, smoothing: 0.2 },
   getTextAnchor: "middle",
   getAlignmentBaseline: "top",
   billboard: false,

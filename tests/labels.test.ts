@@ -13,10 +13,12 @@ import {
   compareLabelRank,
   declutterLabels,
   LABEL_MAX_GLYPHS,
+  LABEL_TEXT_PROPS,
   labelDisplayText,
   labelWidthEm,
   type LabelRank,
 } from "../src/labels.ts";
+import { LABEL_FONT_SIZE } from "../src/layers.ts";
 
 /** A label 60px wide and 10px tall, centred on x. */
 interface Probe {
@@ -196,5 +198,23 @@ describe("glyph metrics", () => {
     const drawn = labelDisplayText("🚚".repeat(200));
 
     expect(Array.from(drawn)).toHaveLength(LABEL_MAX_GLYPHS);
+  });
+});
+
+describe("label glyph atlas", () => {
+  // Graph labels are the smallest, so a ratio-1 display shrinks these most.
+  const { fontSize, radius, smoothing } = LABEL_TEXT_PROPS.fontSettings;
+  const texelsPerPixel = fontSize / LABEL_FONT_SIZE;
+
+  it("is not shrunk far enough to lose thin strokes", () => {
+    // Found by rendering hyphens at every quarter-pixel offset: at 6.4 some
+    // disappeared, at 2.4 none did.
+    expect(texelsPerPixel).toBeLessThanOrEqual(2.5);
+  });
+
+  it("ramps its edges over about a pixel", () => {
+    const rampPx = (2 * smoothing * radius) / texelsPerPixel;
+    expect(rampPx).toBeGreaterThanOrEqual(0.8);
+    expect(rampPx).toBeLessThanOrEqual(1.5);
   });
 });

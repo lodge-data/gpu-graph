@@ -58,6 +58,10 @@ change the API.
 
 ### Fixed
 
+- Labels keep their thin strokes on displays with a pixel ratio of 1. Hyphens
+  vanished there ("prop-types" read "prop types") and letters broke up,
+  because the glyph atlas was far larger than the text drawn from it. Graph
+  and overlay labels are also slightly firmer at ratio 2.
 - The layout no longer draws rings. Refinement cut off repulsion at a fixed
   distance, which piled nodes up on circles that no edge explained. Repulsion
   now acts at any distance, with d3-force's default accuracy. Layouts come out
