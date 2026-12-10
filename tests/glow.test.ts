@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vitest";
-import { edgeExposure, EXPOSURE_EDGES, exposureCount, Glow, GLOW_LAYER_ID, glowLayerFilter } from "../src/glow.ts";
+import { edgeExposure, EXPOSURE_EDGES, exposureCount, Glow, GLOW_LAYER_ID, glowLayerFilter, leastEdgeFade } from "../src/glow.ts";
 import type { GpuGraphScene } from "../src/scene.ts";
 
 /** A scene of one node and ``count`` edges, edge ``i`` marked with ``i``. */
@@ -47,6 +47,45 @@ describe("edgeExposure", () => {
 
     expect(exposureCount(scene)).toBe(2);
     expect(edgeExposure(scene, 0, 2).edgeWidths.length).toBeLessThanOrEqual(EXPOSURE_EDGES);
+  });
+});
+
+describe("leastEdgeFade", () => {
+  const view = { minX: 0, minY: 0, maxX: 100, maxY: 100 };
+
+  /** ``count`` edges, one pixel wide, from far left of the view to far right
+   *  at height ``y``. */
+  function crossingEdges(count: number, y = 50): GpuGraphScene {
+    const ends = (x: number) => Float32Array.from({ length: count * 3 }, (_, at) => [x, y, 0][at % 3]);
+    return {
+      ...sceneWithEdges(count),
+      edgeSourcePositions: ends(-100_000),
+      edgeTargetPositions: ends(100_000),
+      edgeWidths: new Float32Array(count).fill(1),
+    };
+  }
+
+  it("keeps long edges plain to see while few of them cross the view", () => {
+    const clear = leastEdgeFade(crossingEdges(1), view, 1);
+
+    expect(clear).toBeGreaterThan(0.2);
+    expect(leastEdgeFade(crossingEdges(5), view, 1)).toBe(clear);
+    expect(leastEdgeFade(crossingEdges(0), view, 1)).toBe(clear);
+  });
+
+  it("leaves them less light the more they cover each other, also when it samples them", () => {
+    const some = leastEdgeFade(crossingEdges(1_000), view, 1);
+
+    expect(some).toBeLessThan(0.01);
+    expect(leastEdgeFade(crossingEdges(100_000), view, 1)).toBeCloseTo(some / 100, 8);
+  });
+
+  it("counts only the part of an edge in view, in pixels", () => {
+    const clear = leastEdgeFade(crossingEdges(0), view, 1);
+
+    expect(leastEdgeFade(crossingEdges(1_000, 500), view, 1)).toBe(clear);
+    expect(leastEdgeFade(crossingEdges(100), view, 10)).toBe(clear);
+    expect(leastEdgeFade(crossingEdges(100), view, 1)).toBeLessThan(clear);
   });
 });
 
