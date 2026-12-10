@@ -15,7 +15,12 @@ import type { Detail, Meta, RawDetail, SeedFile } from "./types.ts";
 
 export type { Detail, Ecosystem, Hit, Meta, SeedFile };
 
-const DATA = "/data";
+/** A data file's URL. The version is a hash of all the data (see
+ *  ``vite.config.ts``): files are cached for a day, and a tile from one
+ *  dataset must never be drawn with the manifest of another. */
+function dataUrl(path: string): string {
+  return `/data/${path}?v=${import.meta.env.VITE_DATA_VERSION}`;
+}
 
 async function getJson<T>(url: string): Promise<T> {
   const response = await fetch(url);
@@ -37,13 +42,13 @@ function memo<K, V>(cache: Map<K, Promise<V>>, key: K, load: () => Promise<V>): 
 const metaCache = new Map<"meta", Promise<Meta>>();
 
 export function loadMeta(): Promise<Meta> {
-  return memo(metaCache, "meta", () => getJson<Meta>(`${DATA}/meta.json`));
+  return memo(metaCache, "meta", () => getJson<Meta>(dataUrl("meta.json")));
 }
 
 const manifestCache = new Map<"manifest", Promise<TilePyramidManifest>>();
 
 function loadManifest(): Promise<TilePyramidManifest> {
-  return memo(manifestCache, "manifest", () => getJson<TilePyramidManifest>(`${DATA}/tiles/manifest.json`));
+  return memo(manifestCache, "manifest", () => getJson<TilePyramidManifest>(dataUrl("tiles/manifest.json")));
 }
 
 /** The box the viewer opens on, from the tile manifest. */
@@ -53,7 +58,7 @@ export async function loadHome(): Promise<ViewportBounds> {
 }
 
 export function loadSeedFile(): Promise<SeedFile> {
-  return getJson<SeedFile>(`${DATA}/seeds.json`);
+  return getJson<SeedFile>(dataUrl("seeds.json"));
 }
 
 /** The graph, streamed from the static tile pyramid. ``detail`` trades
@@ -69,7 +74,7 @@ export async function loadGraphSource(detail: number): Promise<GraphWindowSource
     refineLevels: Infinity,
     cacheTiles: 4096,
     loadTile: async (path, signal) => {
-      const response = await fetch(`${DATA}/tiles/${path}`, { signal });
+      const response = await fetch(dataUrl(`tiles/${path}`), { signal });
       if (!response.ok) throw new Error(`Tile ${path}: HTTP ${response.status}`);
       return response.arrayBuffer();
     },
@@ -98,7 +103,7 @@ const topCache = new Map<string, Promise<Record<string, string[]>>>();
 
 function loadIndex(): Promise<SearchIndex> {
   return memo(indexCache, "index", () =>
-    getJson<{ starts: string[]; topFiles: string[] }>(`${DATA}/search/index.json`).then((raw) => ({
+    getJson<{ starts: string[]; topFiles: string[] }>(dataUrl("search/index.json")).then((raw) => ({
       starts: raw.starts,
       topFiles: new Set(raw.topFiles),
     })),
@@ -116,14 +121,14 @@ function hex(text: string): string {
 
 function loadShard(shard: number): Promise<Hit[]> {
   return memo(shardCache, shard, async () => {
-    const response = await fetch(`${DATA}/search/s/${shard}.txt`);
+    const response = await fetch(dataUrl(`search/s/${shard}.txt`));
     if (!response.ok) throw new Error(`Search shard ${shard}: HTTP ${response.status}`);
     return parseShard(await response.text());
   });
 }
 
 function loadTops(fileKey: string): Promise<Record<string, string[]>> {
-  return memo(topCache, fileKey, () => getJson<Record<string, string[]>>(`${DATA}/search/top/${hex(fileKey)}.json`));
+  return memo(topCache, fileKey, () => getJson<Record<string, string[]>>(dataUrl(`search/top/${hex(fileKey)}.json`)));
 }
 
 const byDependents = (a: Hit, b: Hit) => b.dependents - a.dependents || a.name.localeCompare(b.name);
@@ -168,7 +173,7 @@ const blockCache = new Map<number, Promise<RawDetail[]>>();
 export async function detail(node: number): Promise<Detail> {
   const block = (await loadMeta()).detailBlock;
   const key = Math.floor(node / block);
-  const rows = await memo(blockCache, key, () => getJson<RawDetail[]>(`${DATA}/details/${key}.json`));
+  const rows = await memo(blockCache, key, () => getJson<RawDetail[]>(dataUrl(`details/${key}.json`)));
   const row = rows[node - key * block];
   if (!row) throw new Error(`No details for node ${node}.`);
   const [name, eco, version, distance, dependents, deprecated, description, path] = row;
