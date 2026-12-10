@@ -8,7 +8,12 @@ import { syntheticGraph } from "../src/synthetic.ts";
 import { layoutGraph } from "../src/layout/index.ts";
 import { buildTilePyramid, tileEdgesPath, tilePath } from "../src/tiled/build.ts";
 import { decodeTile, encodeTile, withTileEdges } from "../src/tiled/format.ts";
-import { createTiledWindowSource, inflateGzip, loadTiledWindowSource } from "../src/tiled/source.ts";
+import {
+  createTiledWindowSource,
+  inflateGzip,
+  loadTiledWindowSource,
+  type TiledWindowSourceOptions,
+} from "../src/tiled/source.ts";
 import { writeTilePyramid } from "../src/tiled/write.ts";
 
 function laidOut(nodeCount: number): StaticGraph {
@@ -28,7 +33,10 @@ function laidOut(nodeCount: number): StaticGraph {
   };
 }
 
-function servedFrom(pyramid: ReturnType<typeof buildTilePyramid>, detail?: number, anchorLevels?: number) {
+function servedFrom(
+  pyramid: ReturnType<typeof buildTilePyramid>,
+  options: Pick<TiledWindowSourceOptions, "detail" | "anchorLevels" | "edgeFileLevels" | "refineLevels"> = {},
+) {
   const files = new Map<string, Uint8Array>();
   for (const tile of pyramid.tiles) {
     files.set(tilePath(tile.level, tile.x, tile.y), tile.bytes);
@@ -37,8 +45,7 @@ function servedFrom(pyramid: ReturnType<typeof buildTilePyramid>, detail?: numbe
   const requested: string[] = [];
   const source = createTiledWindowSource({
     manifest: pyramid.manifest,
-    detail,
-    anchorLevels,
+    ...options,
     loadTile: async (path) => {
       requested.push(path);
       const bytes = files.get(path);
@@ -161,7 +168,7 @@ describe("tiled window source", () => {
   it("answers like the in-memory source once the box reaches the deepest level", async () => {
     const memory = createInMemoryWindowSource(graph);
     // Anchors off: the in-memory source has no edges leaving the box.
-    const { source } = servedFrom(pyramid, undefined, -1);
+    const { source } = servedFrom(pyramid, { anchorLevels: -1 });
     const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
     const expected = await memory.fetchWindow(request);
@@ -175,7 +182,7 @@ describe("tiled window source", () => {
   });
 
   it("serves the top-ranked nodes of a zoomed-out box from coarse tiles only", async () => {
-    const { source, requested } = servedFrom(pyramid, 1, 0);
+    const { source, requested } = servedFrom(pyramid, { detail: 1, anchorLevels: 0 });
     const { originX, originY, size } = pyramid.manifest;
     const root = { minX: originX, minY: originY, maxX: originX + size, maxY: originY + size };
     const window = await source.fetchWindow({ bounds: root, maxNodes: 50, maxEdges: 1000 });
@@ -200,7 +207,7 @@ describe("tiled window source", () => {
     for (const [cx, cy] of centers) {
       const bounds = { minX: cx - half, minY: cy - half, maxX: cx + half, maxY: cy + half };
       for (const maxNodes of [40, 400, 100_000]) {
-        const { source } = servedFrom(pyramid, 1, -1);
+        const { source } = servedFrom(pyramid, { detail: 1, anchorLevels: -1 });
         const window = await source.fetchWindow({ bounds, maxNodes, maxEdges: 0 });
         const inBox: number[] = [];
         for (let node = 0; node < graph.nodeCount; node += 1) {
@@ -282,7 +289,7 @@ describe("tiled window source", () => {
   it("brings in the anchors that edges from a small box lead to", async () => {
     const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
-    const boxOnly = await servedFrom(pyramid, undefined, -1).source.fetchWindow(request);
+    const boxOnly = await servedFrom(pyramid, { anchorLevels: -1 }).source.fetchWindow(request);
     const anchored = await servedFrom(pyramid).source.fetchWindow(request);
 
     // The box's nodes come first and are unchanged.
@@ -324,20 +331,38 @@ describe("tiled window source", () => {
     expect(split.manifest.edgeFiles.flat().length).toBeGreaterThan(0);
     const { originX, originY, size } = split.manifest;
     const root = { minX: originX, minY: originY, maxX: originX + size, maxY: originY + size };
-    const far = servedFrom(split, 1);
+    const far = servedFrom(split, { detail: 1 });
     const overview = await far.source.fetchWindow({ bounds: root, maxNodes: 64, maxEdges: 100_000 });
     expect(far.requested.some((path) => path.endsWith(".edges.ggtile"))).toBe(false);
     expect(overview.edgeCount).toBeLessThanOrEqual(16);
 
     // Deep inside, every edge among the drawn nodes is back.
     const memory = createInMemoryWindowSource(graph);
-    const near = servedFrom(split, undefined, -1);
+    const near = servedFrom(split, { anchorLevels: -1 });
     const bounds = smallBox();
     const request = { bounds, maxNodes: 100_000, maxEdges: 100_000 };
     const expected = await memory.fetchWindow(request);
     const actual = await near.source.fetchWindow(request);
     expect(near.requested.some((path) => path.endsWith(".edges.ggtile"))).toBe(true);
     expect(edgeSet(actual)).toEqual(edgeSet(expected));
+  });
+
+  it("holds the whole graph at an overview when refinement and edge files are unlimited", async () => {
+    const split = buildTilePyramid(graph, { tileCapacity: 64, maxLevel: 10, inlineEdges: 16 });
+    const { originX, originY, size } = split.manifest;
+    const request = {
+      bounds: { minX: originX, minY: originY, maxX: originX + size, maxY: originY + size },
+      maxNodes: 100_000,
+      maxEdges: 100_000,
+    };
+    const { source } = servedFrom(split, { detail: 1, anchorLevels: -1, edgeFileLevels: -Infinity, refineLevels: Infinity });
+
+    const actual = await source.fetchWindow(request);
+
+    const expected = await createInMemoryWindowSource(graph).fetchWindow(request);
+    expect([...actual.ids]).toEqual([...expected.ids]);
+    expect(edgeSet(actual)).toEqual(edgeSet(expected));
+    expect(actual.hasMore).toBe(false);
   });
 
   it("fetches a shared tile once and survives one waiter aborting", async () => {
@@ -483,7 +508,9 @@ describe("gzip tile pyramids", () => {
       expect(result.levels.map((level) => level.tiles)).toEqual(pyramid.manifest.tiles.map((codes) => codes.length));
 
       const requested: string[] = [];
+      // Anchors off: the in-memory source has no edges leaving the box.
       const source = await loadTiledWindowSource("http://cdn.test/tiles/manifest.json", {
+        anchorLevels: -1,
         fetch: folderFetch(dir, requested),
       });
       const memory = createInMemoryWindowSource(graph);

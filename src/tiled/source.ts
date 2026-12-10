@@ -51,11 +51,18 @@ export interface TiledWindowSourceOptions {
    *  (sent with ``Content-Encoding: gzip``) are accepted as they are. */
   loadTile: (path: string, signal: AbortSignal) => Promise<ArrayBuffer>;
   /** Load a tile's overflow edges once the view is this many levels deeper
-   *  than the tile. Default 2. */
+   *  than the tile, or at the pyramid's deepest level. Default 2.
+   *  ``-Infinity`` always loads them, so a window with the budget for it
+   *  holds every edge between its nodes. */
   edgeFileLevels?: number;
   /** How many tiles of the chosen level should span the requested box's
    *  shorter side. Higher loads finer tiles sooner. Default 3. */
   detail?: number;
+  /** How many levels below the box's level a window may load to fill
+   *  ``maxNodes``. Each is one more round of fetches. Default 3. With
+   *  ``Infinity`` a window holds every node in its box that ``maxNodes`` and
+   *  ``cacheTiles`` have room for. */
+  refineLevels?: number;
   /** Levels loaded whole for every window, 0 through this, so edges from
    *  the box to their most important ends can be drawn. An anchor such an
    *  edge reaches joins the window while it has room under ``maxNodes``.
@@ -97,10 +104,6 @@ export async function loadTiledWindowSource(
   });
 }
 
-/** How many levels below the box's level a window may load to deepen its
- *  rank cut. Each is one more round of fetches. */
-const REFINE_LEVELS = 3;
-
 /** First edge slot of each tile-local owner, so a node's edges are a range.
  *  Built once per decoded tile. */
 const ownerStartCache = new WeakMap<GraphTile, Uint32Array>();
@@ -126,6 +129,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   const detail = options.detail ?? 3;
   const cacheLimit = options.cacheTiles ?? 384;
   const edgeFileLevels = options.edgeFileLevels ?? 2;
+  const refineLevels = options.refineLevels ?? 3;
   const anchorLevels = Math.min(manifest.maxLevel, options.anchorLevels ?? 2);
   const occupied = manifest.tiles.map((codes) => new Set(codes));
   const withEdgeFile = manifest.edgeFiles.map((codes) => new Set(codes));
@@ -245,6 +249,10 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     y1: tileIndex(bounds.maxY, manifest.originY, manifest.size, z),
   });
 
+  /** Whether a window at ``level`` wants the edge files of tiles at ``z``. At
+   *  the deepest level there is no closer view left to load them for. */
+  const wantsEdges = (level: number, z: number) => level === manifest.maxLevel || level - z >= edgeFileLevels;
+
   /** Tile ``z/x/y``, with its edge file when ``withEdges`` and it has one. */
   const tileRef = (z: number, x: number, y: number, withEdges: boolean): TileRef => {
     const edges = withEdges && withEdgeFile[z]?.has(tileCode(z, x, y));
@@ -263,7 +271,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       const { x0, x1, y0, y1 } = tileRange(bounds, z);
       for (let x = x0; x <= x1; x += 1) {
         for (let y = y0; y <= y1; y += 1) {
-          if (occupied[z]?.has(tileCode(z, x, y))) refs.push(tileRef(z, x, y, level - z >= edgeFileLevels));
+          if (occupied[z]?.has(tileCode(z, x, y))) refs.push(tileRef(z, x, y, wantsEdges(level, z)));
         }
       }
     }
@@ -271,7 +279,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
   };
 
   /** The occupied children of tile ``ref`` that overlap ``bounds``. */
-  const childrenIn = (ref: TileRef, bounds: ViewportBounds): TileRef[] => {
+  const childrenIn = (ref: TileRef, bounds: ViewportBounds, level: number): TileRef[] => {
     const z = ref.z + 1;
     if (z > manifest.maxLevel) return [];
     const { x0, x1, y0, y1 } = tileRange(bounds, z);
@@ -279,7 +287,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
     for (let x = ref.x * 2; x <= ref.x * 2 + 1; x += 1) {
       for (let y = ref.y * 2; y <= ref.y * 2 + 1; y += 1) {
         if (x < x0 || x > x1 || y < y0 || y > y1) continue;
-        if (occupied[z]?.has(tileCode(z, x, y))) children.push(tileRef(z, x, y, false));
+        if (occupied[z]?.has(tileCode(z, x, y))) children.push(tileRef(z, x, y, wantsEdges(level, z)));
       }
     }
     return children;
@@ -290,8 +298,8 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
    *  tile with room, most important first, so once a tile is full the rest
    *  of its square goes deeper: it holds everything down to its last node's
    *  rank. With no deeper tile inside the box, it holds everything there. */
-  const leafOf = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds) => {
-    const children = childrenIn(ref, bounds);
+  const leafOf = (ref: TileRef, tile: GraphTile, bounds: ViewportBounds, level: number) => {
+    const children = childrenIn(ref, bounds, level);
     // A tile with no nodes holds nothing back. Builders never write one, but
     // a corrupt file must not turn the cut into NaN.
     const full = children.length > 0 && tile.nodeCount > 0;
@@ -302,13 +310,13 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
    *  nodes out. Starts from the tiles at ``level`` and their ancestors.
    *  While the cut is shallower than ``budget`` nodes would reach, the tiles
    *  that hold it there are replaced by their children inside the box, for
-   *  at most ``REFINE_LEVELS`` levels and while the box's tiles and the
+   *  at most ``refineLevels`` levels and while the box's tiles and the
    *  anchors still fit in the tile cache. */
   const loadBox = async (bounds: ViewportBounds, level: number, budget: number, signal: AbortSignal | undefined) => {
     const refs = tilesFor(bounds, level);
     const tiles = await Promise.all(refs.map((ref) => fullTile(ref, signal)));
     const boxTiles = tiles.map((tile) => boxTileOf(tile, bounds));
-    let leaves = refs.flatMap((ref, index) => (ref.z === level ? [leafOf(ref, tiles[index], bounds)] : []));
+    let leaves = refs.flatMap((ref, index) => (ref.z === level ? [leafOf(ref, tiles[index], bounds, level)] : []));
     for (let round = 0; ; round += 1) {
       if (signal?.aborted) throw abortError();
       let cut = Infinity;
@@ -317,7 +325,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       const deepen = leaves.filter((leaf) => leaf.held < reach);
       const childRefs = deepen.flatMap((leaf) => leaf.children);
       const fits = boxTiles.length + childRefs.length + anchorTiles.length <= cacheLimit;
-      if (cut >= reach || round === REFINE_LEVELS || !fits) {
+      if (cut >= reach || round >= refineLevels || !fits) {
         // A finite cut means a tile in the box left nodes to deeper tiles:
         // an occupied deeper tile always has an occupied parent.
         return { boxTiles, lastRank: Math.min(cut, reach - 1), hasMore: cut !== Infinity || reach !== Infinity };
@@ -325,7 +333,7 @@ export function createTiledWindowSource(options: TiledWindowSourceOptions): Tile
       const kept = leaves.filter((leaf) => leaf.held >= reach);
       const children = await Promise.all(childRefs.map((ref) => fullTile(ref, signal)));
       boxTiles.push(...children.map((tile) => boxTileOf(tile, bounds)));
-      leaves = [...kept, ...childRefs.map((ref, index) => leafOf(ref, children[index], bounds))];
+      leaves = [...kept, ...childRefs.map((ref, index) => leafOf(ref, children[index], bounds, level))];
     }
   };
 
