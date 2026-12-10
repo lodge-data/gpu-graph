@@ -149,6 +149,8 @@ new GpuGraph({ container, source, glow: true, maxNodes: 1_000_000, maxEdges: 4_0
   an even sample scaled up to the light of the whole set, and a resting one
   fills in the rest over the next frames. `isSettled()` is true once every
   edge is in.
+- Long edges thin out where lines crowd the view, and stay plain to see in a
+  close view, where few lines cross and nearly all of them are long.
 - `edgeInk`, `edgeLimitForZoom` and `directed` do not apply.
 - The canvas stays transparent where nothing shines. Give the container a dark
   background.

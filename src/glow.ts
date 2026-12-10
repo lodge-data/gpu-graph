@@ -33,6 +33,8 @@ import {
 } from "@deck.gl/core";
 import { LineLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { Model } from "@luma.gl/engine";
+import type { ViewportBounds } from "./bounds.ts";
+import { clippedLength } from "./edgeView.ts";
 import { binaryLayerData, EDGE_LAYER_ID, edgeLayerData, NODE_LAYER_ID, NODE_RADIUS_MAX_PX } from "./layers.ts";
 import { gatherEdges, type GpuGraphScene, type SceneEdges } from "./scene.ts";
 
@@ -41,6 +43,17 @@ const GLOW_PASS = "gpu-graph-glow";
 
 /** Edges drawn per frame. */
 export const EXPOSURE_EDGES = 150_000;
+
+/** Edges looked at to judge how crowded a view is. */
+const CROWDING_SAMPLE = 20_000;
+
+/** Coverage (pixels of line per pixel of canvas) up to which long edges keep
+ *  ``CLEAR_FADE`` of their light. Past it they keep less, in proportion. */
+const CLEAR_COVERAGE = 0.1;
+
+/** The share of its light a long edge keeps in a clear view: plain to see,
+ *  and still dimmer than the nodes and labels it passes. */
+const CLEAR_FADE = 0.3;
 
 /** Softer than ordinary labels, which would be the brightest thing on
  *  screen. */
@@ -88,17 +101,27 @@ color.a *= exp(-4.5 * dot(geometry.uv, geometry.uv));
   }
 }
 
-class GlowEdgeLayer extends LineLayer<unknown, { exposure: number }> {
+const GLOW_EDGE_UNIFORMS = {
+  name: "glowEdge",
+  vs: "layout(std140) uniform glowEdgeUniforms { float leastFade; } glowEdge;\n",
+  uniformTypes: { leastFade: "f32" },
+} as const;
+
+class GlowEdgeLayer extends LineLayer<unknown, { exposure: number; effect: GlowEffect }> {
   static override layerName = "GlowEdgeLayer";
 
   override getShaders() {
+    const shaders = super.getShaders();
     return {
-      ...super.getShaders(),
+      ...shaders,
+      modules: [...shaders.modules, GLOW_EDGE_UNIFORMS],
       inject: {
-        // A line's light thins as it gets longer on screen, so a hub's many
-        // long lines do not outshine the nodes they cross.
+        // A line's light thins as it gets longer on screen, so a crowd of
+        // long lines does not outshine the nodes they cross. ``leastFade``
+        // ends that where there is no crowd: up close every line is long.
         "vs:#main-end": `\
-vColor.a /= pow(1.0 + length((target.xy - source.xy) * project.viewportSize * 0.5) / 20.0, 0.8);
+float glowLength = length((target.xy - source.xy) * project.viewportSize * 0.5);
+vColor.a *= max(pow(1.0 + glowLength / 20.0, -0.8), glowEdge.leastFade);
 `,
         "fs:#decl": HUE_LIGHT,
         "fs:DECKGL_FILTER_COLOR": `\
@@ -108,10 +131,31 @@ color.a *= exp(-3.0 * geometry.uv.y * geometry.uv.y);
       },
     };
   }
+
+  override draw(options: { uniforms: unknown }): void {
+    this.state.model?.shaderInputs.setProps({ glowEdge: { leastFade: this.props.effect.leastFade } });
+    super.draw(options);
+  }
+}
+
+/** The least share of its light a long edge keeps in a view of ``bounds`` at
+ *  ``pixelsPerUnit``: ``CLEAR_FADE`` while the lines on screen are few,
+ *  almost none where they cover each other many times over. */
+export function leastEdgeFade(scene: SceneEdges, bounds: ViewportBounds, pixelsPerUnit: number): number {
+  const { edgeSourcePositions: source, edgeTargetPositions: target, edgeWidths } = scene;
+  const step = Math.max(1, Math.ceil(edgeWidths.length / CROWDING_SAMPLE));
+  let ink = 0;
+  for (let edge = 0; edge < edgeWidths.length; edge += step) {
+    const at = edge * 3;
+    ink += clippedLength(source[at], source[at + 1], target[at], target[at + 1], bounds) * edgeWidths[edge];
+  }
+  const area = (bounds.maxX - bounds.minX) * (bounds.maxY - bounds.minY) * pixelsPerUnit;
+  const coverage = (ink * step) / area;
+  return CLEAR_FADE * Math.min(1, CLEAR_COVERAGE / coverage);
 }
 
 /** How many exposures a scene's edges are dealt into. */
-export function exposureCount(scene: GpuGraphScene): number {
+export function exposureCount(scene: SceneEdges): number {
   return Math.max(1, Math.ceil(scene.edgeWidths.length / EXPOSURE_EDGES));
 }
 
@@ -149,11 +193,12 @@ function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
 }
 
 /** One exposure of the scene's edges. */
-function createGlowEdgeLayer(scene: GpuGraphScene, exposure: number, exposures: number) {
+function createGlowEdgeLayer(scene: GpuGraphScene, exposure: number, effect: GlowEffect) {
   return new GlowEdgeLayer({
     id: `${EDGE_LAYER_ID}-${exposure}`,
     exposure,
-    data: edgeLayerData(edgeExposure(scene, exposure, exposures)),
+    effect,
+    data: edgeLayerData(edgeExposure(scene, exposure, effect.exposures)),
     coordinateSystem: COORDINATE_SYSTEM.CARTESIAN,
     widthUnits: "pixels",
     pickable: false,
@@ -194,6 +239,9 @@ export class GlowEffect implements Effect {
   /** Exposures in the buffer now, and the camera they were drawn for. */
   private exposed = 0;
   private camera: readonly number[] = [];
+  private scene: SceneEdges | null = null;
+  /** See ``leastEdgeFade``, for the scene and camera being drawn. */
+  leastFade = 0;
 
   get light(): Texture | null {
     return this.target?.light ?? null;
@@ -209,9 +257,10 @@ export class GlowEffect implements Effect {
     return this.exposed < this.exposures;
   }
 
-  /** Start over, for a new scene of ``exposures`` exposures. */
-  restart(exposures: number): void {
-    this.exposures = exposures;
+  /** Start over, for a new scene. */
+  restart(scene: SceneEdges): void {
+    this.scene = scene;
+    this.exposures = exposureCount(scene);
     this.exposed = 0;
   }
 
@@ -233,6 +282,11 @@ export class GlowEffect implements Effect {
     const exposure = this.exposed;
     const isNext = (layer: Layer) => layer instanceof GlowEdgeLayer && layer.props.exposure === exposure;
     if (!this.isDeveloping || !options.layers.some(isNext)) return;
+    if (exposure === 0 && this.scene) {
+      const [viewport] = options.viewports;
+      const [minX, minY, maxX, maxY] = viewport.getBounds();
+      this.leastFade = leastEdgeFade(this.scene, { minX, minY, maxX, maxY }, viewport.scale);
+    }
     this.pass.render({
       ...options,
       pass: GLOW_PASS,
@@ -390,12 +444,11 @@ export class Glow {
    *  them all, so a large window is uploaded over many frames. */
   layers(scene: GpuGraphScene): Layer[] {
     if (this.drawn?.scene !== scene) {
-      const exposures = exposureCount(scene);
-      this.drawn = { scene, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
-      this.effect.restart(exposures);
+      this.effect.restart(scene);
+      this.drawn = { scene, nodes: createGlowNodeLayer(scene, this.effect.exposures), edges: [] };
     }
     const { nodes, edges } = this.drawn;
-    if (this.hasMoreLayers) edges.push(createGlowEdgeLayer(scene, edges.length, this.effect.exposures));
+    if (this.hasMoreLayers) edges.push(createGlowEdgeLayer(scene, edges.length, this.effect));
     return [...edges, nodes, this.toneMap];
   }
 
