@@ -25,7 +25,7 @@ describe("exposureEdgeStyle", () => {
     expect(exposureEdgeStyle(window, 2, 1)?.color.slice(0, 3)).toEqual([r, g, b]);
   });
 
-  it("draws an edge that touches an unexposed package after, as slate context", () => {
+  it("draws an edge that touches an unexposed package after, as gray context", () => {
     expect(exposureEdgeStyle(window, 1, 3)).toEqual({ tier: 1, color: CONTEXT_EDGE_COLOR });
     expect(exposureEdgeStyle(window, 3, 0)).toEqual({ tier: 1, color: CONTEXT_EDGE_COLOR });
   });
