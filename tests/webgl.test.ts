@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { isWebglAvailable, safePickIndex } from "../src/webgl.ts";
+import { isGlowAvailable, isWebglAvailable, safePickIndex } from "../src/webgl.ts";
 
 const originalDocument = (globalThis as { document?: unknown }).document;
 
@@ -78,5 +78,39 @@ describe("safePickIndex", () => {
   it("returns -1 when nothing is under the cursor", () => {
     expect(safePickIndex({ pickObject: () => undefined }, true, opts)).toBe(-1);
     expect(safePickIndex({ pickObject: () => null }, true, opts)).toBe(-1);
+  });
+});
+
+describe("isGlowAvailable", () => {
+  class FakeWebgl2 {
+    private readonly extensions: string[];
+    constructor(extensions: string[]) {
+      this.extensions = extensions;
+    }
+    getExtension(name: string) {
+      return this.extensions.includes(name) ? {} : null;
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["EXT_color_buffer_float", true],
+    ["EXT_color_buffer_half_float", true],
+    ["OES_texture_float", false],
+  ])("with only %s is %s", (extension, expected) => {
+    vi.stubGlobal("WebGL2RenderingContext", FakeWebgl2);
+    stubDocument(() => new FakeWebgl2([extension]));
+
+    expect(isGlowAvailable()).toBe(expected);
+  });
+
+  it("is false without WebGL 2", () => {
+    vi.stubGlobal("WebGL2RenderingContext", FakeWebgl2);
+    stubDocument((type) => (type === "webgl" ? { getExtension: () => ({}) } : null));
+
+    expect(isGlowAvailable()).toBe(false);
   });
 });

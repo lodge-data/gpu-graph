@@ -18,8 +18,6 @@ declare module "d3-force-3d" {
   }
 
   export interface ManyBodyForce extends Force {
-    distanceMax(distance: number): ManyBodyForce;
-    theta(theta: number): ManyBodyForce;
   }
 
   export interface Simulation {

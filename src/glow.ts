@@ -138,7 +138,7 @@ export function edgeExposure(scene: GpuGraphScene, exposure: number, count: numb
 
 /** The scene's nodes, giving ``1 / exposures`` of their light: they are drawn
  *  again in every exposure. */
-export function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
+function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
   return new GlowNodeLayer({
     id: NODE_LAYER_ID,
     data: binaryLayerData({
@@ -163,7 +163,7 @@ export function createGlowNodeLayer(scene: GpuGraphScene, exposures: number) {
 }
 
 /** One exposure of the scene's edges. */
-export function createGlowEdgeLayer(scene: GpuGraphScene, exposure: number, exposures: number) {
+function createGlowEdgeLayer(scene: GpuGraphScene, exposure: number, exposures: number) {
   const { length, source, target, colors, widths } = edgeExposure(scene, exposure, exposures);
   return new GlowEdgeLayer({
     id: `${EDGE_LAYER_ID}-${exposure}`,
@@ -212,7 +212,8 @@ export class GlowEffect implements Effect {
   readonly props = null;
   private pass: LayersPass | null = null;
   private target: { light: Texture; framebuffer: Framebuffer } | null = null;
-  private exposures = 1;
+  /** Zero until there is a scene to draw. */
+  private exposures = 0;
   /** Exposures in the buffer now, and the camera they were drawn for. */
   private exposed = 0;
   private camera: readonly number[] = [];
@@ -344,8 +345,8 @@ out vec4 fragColor;
 
 void main() {
   vec3 c = glow.gain * (textureLod(light, coordinate, 0.0).rgb + 0.15 * textureLod(light, coordinate, 3.0).rgb);
-  float level = min(1.0, asinh(3.0 * dot(c, vec3(1.0)) / reference) / asinh(30.0));
-  level = pow(level, 1.4);
+  float level = min(1.0, asinh(4.0 * dot(c, vec3(1.0)) / reference) / asinh(18.0));
+  level = pow(level, 1.5);
   vec3 hue = c / max(max(c.r, max(c.g, c.b)), 1e-6);
   vec3 srgb = pow(level * mix(hue, vec3(1.0), 0.65 * pow(level, 4.0)), vec3(1.0 / 2.2));
   fragColor = vec4(srgb, max(srgb.r, max(srgb.g, srgb.b)));
@@ -408,6 +409,28 @@ class GlowLayer extends Layer<GlowLayerProps> {
   }
 }
 
-export function createGlowLayer(effect: GlowEffect) {
-  return new GlowLayer({ id: GLOW_LAYER_ID, effect });
+/** A renderer's glow: the effect for its canvas and the layers of its scene. */
+export class Glow {
+  readonly effect = new GlowEffect();
+  private readonly toneMap = new GlowLayer({ id: GLOW_LAYER_ID, effect: this.effect });
+  /** One scene's layers, its edge exposures made one a frame. */
+  private drawn: { scene: GpuGraphScene; exposures: number; nodes: Layer; edges: Layer[] } | null = null;
+
+  /** The scene as light. Each call adds one edge exposure until the scene has
+   *  them all, so a large window is uploaded over many frames. */
+  layers(scene: GpuGraphScene): Layer[] {
+    if (this.drawn?.scene !== scene) {
+      const exposures = exposureCount(scene);
+      this.drawn = { scene, exposures, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
+      this.effect.restart(exposures);
+    }
+    const { exposures, nodes, edges } = this.drawn;
+    if (edges.length < exposures) edges.push(createGlowEdgeLayer(scene, edges.length, exposures));
+    return [...edges, nodes, this.toneMap];
+  }
+
+  /** True while the scene still has exposures ``layers`` has not made. */
+  get hasMoreLayers(): boolean {
+    return this.drawn !== null && this.drawn.edges.length < this.drawn.exposures;
+  }
 }

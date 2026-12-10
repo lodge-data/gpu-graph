@@ -39,15 +39,8 @@ import {
   quantizeLabelZoom,
   type LabelAnchor,
 } from "./labels.ts";
-import {
-  createGlowEdgeLayer,
-  createGlowLayer,
-  createGlowNodeLayer,
-  exposureCount,
-  GLOW_LABEL_COLOR,
-  GLOW_NODE_RADIUS_MIN_PX,
-  GlowEffect,
-} from "./glow.ts";
+import { FrameTimer } from "./frames.ts";
+import { Glow, GLOW_LABEL_COLOR, GLOW_NODE_RADIUS_MIN_PX } from "./glow.ts";
 import {
   AMBIENT_LABEL_BUDGET,
   createEdgeArrowLayer,
@@ -166,8 +159,6 @@ type PendingFit =
   | { kind: "extent" }
   | { kind: "bounds"; bounds: ViewportBounds; options: FitBoundsOptions };
 
-const FRAME_SAMPLE_LIMIT = 120;
-
 /** A label candidate with its text decoded and box measured once per window. */
 interface LabelCandidate {
   index: number;
@@ -175,12 +166,6 @@ interface LabelCandidate {
   box: { width: number; height: number };
 }
 
-/** Deck draws only when something changes, so the gap between two draws is
- *  either a frame of continuous motion or an idle pause between interactions.
- *  Gaps longer than this are idle pauses and are not counted as frames. Long
- *  stalls during motion are still visible to a benchmark that times
- *  ``requestAnimationFrame`` directly, as the demo's does. */
-const IDLE_GAP_MS = 250;
 /** Zoom change, in zoom levels, after which the drawn edges are chosen again
  *  without waiting for the next window. */
 const EDGE_VIEW_ZOOM_STEP = 0.35;
@@ -188,16 +173,6 @@ const EDGE_VIEW_ZOOM_STEP = 0.35;
  *  again: before the view reaches the edge of the margin they were chosen
  *  with. */
 const EDGE_VIEW_PAN_SHARE = EDGE_VIEW_MARGIN * 0.8;
-
-/** The value at ``fraction`` of an ascending-sorted sample. */
-export function percentile(sorted: number[], fraction: number): number {
-  if (sorted.length === 0) return 0;
-  const index = Math.min(
-    sorted.length - 1,
-    Math.max(0, Math.round(fraction * (sorted.length - 1))),
-  );
-  return sorted[index];
-}
 
 export class GpuGraph {
   private readonly options: GpuGraphOptions;
@@ -238,14 +213,10 @@ export class GpuGraph {
   /** ``options.edgeInk`` with its default applied. */
   private readonly edgeInk: number | null;
   /** Set when the graph is drawn as light. */
-  private readonly glow: { effect: GlowEffect; layer: Layer } | null = null;
-  /** The light layers of one scene, its edge exposures made one a frame. */
-  private glowLayers: { scene: WindowScene; exposures: number; nodes: Layer; edges: Layer[] } | null = null;
+  private readonly glow: Glow | null;
   private labels: GraphLabelDatum[] = [];
   private labelZoom = Number.NaN;
-  private frameTimes: number[] = [];
-  private frames = 0;
-  private lastFrameAt = 0;
+  private readonly frames = new FrameTimer();
   private windowRequestedAt = 0;
   private lastWindowMs = 0;
   private destroyed = false;
@@ -266,10 +237,7 @@ export class GpuGraph {
     if (!isWebglAvailable()) {
       throw new Error("gpu-graph: WebGL is not available in this browser.");
     }
-    if (options.glow && isGlowAvailable()) {
-      const effect = new GlowEffect();
-      this.glow = { effect, layer: createGlowLayer(effect) };
-    }
+    this.glow = options.glow && isGlowAvailable() ? new Glow() : null;
     this.edgeInk = options.edgeInk === undefined ? DEFAULT_EDGE_INK : options.edgeInk;
     this.deck = createGraphDeck({
       glow: this.glow?.effect,
@@ -360,15 +328,11 @@ export class GpuGraph {
   }
 
   stats(): GpuGraphStats {
-    const sorted = [...this.frameTimes].sort((a, b) => a - b);
-    const total = this.frameTimes.reduce((sum, value) => sum + value, 0);
     return {
       loadedNodes: this.scene?.nodeCount ?? 0,
       drawnEdges: this.drawnEdgeCount(),
       windowHasMore: this.window?.hasMore ?? false,
-      fps: total > 0 ? (this.frameTimes.length * 1000) / total : 0,
-      frameMsP50: percentile(sorted, 0.5),
-      frameMsP95: percentile(sorted, 0.95),
+      ...this.frames.stats(),
       lastWindowMs: this.lastWindowMs,
       zoom: this.viewState.zoom,
     };
@@ -383,7 +347,7 @@ export class GpuGraph {
 
   /** Frames rendered since construction. */
   frameCount(): number {
-    return this.frames;
+    return this.frames.count;
   }
 
   /** Replace the zoom-to-edge-cap policy. ``null`` removes the cap. */
@@ -416,13 +380,7 @@ export class GpuGraph {
   }
 
   private recordFrame(): void {
-    this.frames += 1;
-    const now = performance.now();
-    if (this.lastFrameAt > 0 && now - this.lastFrameAt <= IDLE_GAP_MS) {
-      this.frameTimes.push(now - this.lastFrameAt);
-      if (this.frameTimes.length > FRAME_SAMPLE_LIMIT) this.frameTimes.shift();
-    }
-    this.lastFrameAt = now;
+    this.frames.record(performance.now());
     if (this.glow?.effect.isDeveloping) requestAnimationFrame(() => this.developGlow());
   }
 
@@ -430,8 +388,7 @@ export class GpuGraph {
    *  the next edge exposure if this scene has not needed it before. */
   private developGlow(): void {
     if (this.destroyed || !this.glow?.effect.isDeveloping) return;
-    const layers = this.glowLayers;
-    if (layers && layers.edges.length < layers.exposures) this.renderLayers();
+    if (this.glow.hasMoreLayers) this.renderLayers();
     else this.redraw();
   }
 
@@ -568,7 +525,7 @@ export class GpuGraph {
       return;
     }
     const scene = this.scene;
-    const layers = this.glow ? this.lightLayers(this.glow, scene) : this.inkLayers(scene);
+    const layers = this.glow ? this.glow.layers(scene) : this.inkLayers(scene);
     const hovered = this.hovered;
     if (hovered !== null) {
       // The overlay resolves ids to indices; the hovered node is already an
@@ -578,19 +535,6 @@ export class GpuGraph {
     if (this.labels.length > 0) layers.push(createLabelLayer(this.labels));
     layers.push(...this.overlayLayers);
     this.deck.setProps({ layers });
-  }
-
-  /** The graph as light. Each call adds one edge exposure until the scene has
-   *  them all, so a large window is uploaded over many frames. */
-  private lightLayers(glow: { effect: GlowEffect; layer: Layer }, scene: WindowScene): Layer[] {
-    if (this.glowLayers?.scene !== scene) {
-      const exposures = exposureCount(scene);
-      this.glowLayers = { scene, exposures, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
-      glow.effect.restart(exposures);
-    }
-    const { exposures, nodes, edges } = this.glowLayers;
-    if (edges.length < exposures) edges.push(createGlowEdgeLayer(scene, edges.length, exposures));
-    return [...edges, nodes, glow.layer];
   }
 
   /** The graph as discs and lines that cover each other. */
