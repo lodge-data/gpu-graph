@@ -14,6 +14,7 @@ export * from "./edgeArrows.ts";
 export * from "./edgeView.ts";
 export * from "./fit.ts";
 export * from "./format.ts";
+export { GLOW_LAYER_ID, GLOW_NODE_RADIUS_MIN_PX } from "./glow.ts";
 export * from "./labels.ts";
 export * from "./lasso.ts";
 export * from "./overlay.ts";

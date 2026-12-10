@@ -40,6 +40,15 @@ import {
   type LabelAnchor,
 } from "./labels.ts";
 import {
+  createGlowEdgeLayer,
+  createGlowLayer,
+  createGlowNodeLayer,
+  exposureCount,
+  GLOW_LABEL_COLOR,
+  GLOW_NODE_RADIUS_MIN_PX,
+  GlowEffect,
+} from "./glow.ts";
+import {
   AMBIENT_LABEL_BUDGET,
   createEdgeArrowLayer,
   createEdgeLayer,
@@ -74,7 +83,7 @@ import {
   type Size,
   type ViewState,
 } from "./viewport.ts";
-import { isWebglAvailable } from "./webgl.ts";
+import { isGlowAvailable, isWebglAvailable } from "./webgl.ts";
 
 export interface GpuGraphNodeEvent {
   /** The node's stable id from the source. */
@@ -97,6 +106,14 @@ export interface GpuGraphOptions {
   labels?: boolean;
   /** Draw arrowheads on edges (small windows only). Default false. */
   directed?: boolean;
+  /** Draw nodes and edges as light that adds up, so density shows as
+   *  brightness however many nodes share a pixel. Every color gives the same
+   *  light. Made for a dark page and large budgets: all of a window's edges
+   *  are drawn, over several frames once the camera rests, so ``edgeInk``,
+   *  ``edgeLimitForZoom`` and ``directed`` do not apply. A browser without
+   *  floating-point render targets draws the graph the ordinary way.
+   *  Default false. */
+  glow?: boolean;
   /** Share of the canvas the edge lines on screen may cover, counting a
    *  pixel once per line through it. Only edges with an end on screen are
    *  drawn, lowest ``edgeStyle`` tier first, until they reach this share; a
@@ -220,6 +237,10 @@ export class GpuGraph {
   private edges: { view: EdgeView; camera: ViewState } | null = null;
   /** ``options.edgeInk`` with its default applied. */
   private readonly edgeInk: number | null;
+  /** Set when the graph is drawn as light. */
+  private readonly glow: { effect: GlowEffect; layer: Layer } | null = null;
+  /** The light layers of one scene, its edge exposures made one a frame. */
+  private glowLayers: { scene: WindowScene; exposures: number; nodes: Layer; edges: Layer[] } | null = null;
   private labels: GraphLabelDatum[] = [];
   private labelZoom = Number.NaN;
   private frameTimes: number[] = [];
@@ -241,12 +262,17 @@ export class GpuGraph {
 
   constructor(options: GpuGraphOptions) {
     this.options = options;
-    this.edgeInk = options.edgeInk === undefined ? DEFAULT_EDGE_INK : options.edgeInk;
     this.edgeLimitPolicy = options.edgeLimitForZoom ?? (() => null);
     if (!isWebglAvailable()) {
       throw new Error("gpu-graph: WebGL is not available in this browser.");
     }
+    if (options.glow && isGlowAvailable()) {
+      const effect = new GlowEffect();
+      this.glow = { effect, layer: createGlowLayer(effect) };
+    }
+    this.edgeInk = options.edgeInk === undefined ? DEFAULT_EDGE_INK : options.edgeInk;
     this.deck = createGraphDeck({
+      glow: this.glow?.effect,
       parent: options.container,
       viewId: "gpu-graph",
       controller: { dragPan: true, scrollZoom: { smooth: false }, doubleClickZoom: true },
@@ -349,9 +375,10 @@ export class GpuGraph {
   }
 
   /** True when the window on screen is the one for where the camera rests:
-   *  no camera move is pending and no window request is in flight. */
+   *  no camera move is pending, no window request is in flight, and with
+   *  ``glow`` every edge is in the picture. */
   isSettled(): boolean {
-    return this.streamer.isIdle();
+    return this.streamer.isIdle() && !this.glow?.effect.isDeveloping;
   }
 
   /** Frames rendered since construction. */
@@ -396,6 +423,16 @@ export class GpuGraph {
       if (this.frameTimes.length > FRAME_SAMPLE_LIMIT) this.frameTimes.shift();
     }
     this.lastFrameAt = now;
+    if (this.glow?.effect.isDeveloping) requestAnimationFrame(() => this.developGlow());
+  }
+
+  /** Draw the next frame of a glow picture that is not complete yet, making
+   *  the next edge exposure if this scene has not needed it before. */
+  private developGlow(): void {
+    if (this.destroyed || !this.glow?.effect.isDeveloping) return;
+    const layers = this.glowLayers;
+    if (layers && layers.edges.length < layers.exposures) this.renderLayers();
+    else this.redraw();
   }
 
   private measure(): void {
@@ -488,14 +525,14 @@ export class GpuGraph {
   }
 
   private drawnEdgeCount(): number {
-    return this.edges?.view.scene.edgeWidths.length ?? 0;
+    return (this.glow ? this.scene : this.edges?.view.scene)?.edgeWidths.length ?? 0;
   }
 
   /** Choose the window's edges for the camera as it is now (see
    *  ``edgeView.ts``). */
   private chooseEdges(): void {
     const scene = this.scene;
-    if (!scene || this.size.width <= 1 || this.size.height <= 1) {
+    if (!scene || this.glow || this.size.width <= 1 || this.size.height <= 1) {
       this.edges = null;
       return;
     }
@@ -531,6 +568,33 @@ export class GpuGraph {
       return;
     }
     const scene = this.scene;
+    const layers = this.glow ? this.lightLayers(this.glow, scene) : this.inkLayers(scene);
+    const hovered = this.hovered;
+    if (hovered !== null) {
+      // The overlay resolves ids to indices; the hovered node is already an
+      // index, so the one id it is given resolves to it directly.
+      layers.push(createHighlightNodeLayer(scene, ["hovered"], () => hovered));
+    }
+    if (this.labels.length > 0) layers.push(createLabelLayer(this.labels));
+    layers.push(...this.overlayLayers);
+    this.deck.setProps({ layers });
+  }
+
+  /** The graph as light. Each call adds one edge exposure until the scene has
+   *  them all, so a large window is uploaded over many frames. */
+  private lightLayers(glow: { effect: GlowEffect; layer: Layer }, scene: WindowScene): Layer[] {
+    if (this.glowLayers?.scene !== scene) {
+      const exposures = exposureCount(scene);
+      this.glowLayers = { scene, exposures, nodes: createGlowNodeLayer(scene, exposures), edges: [] };
+      glow.effect.restart(exposures);
+    }
+    const { exposures, nodes, edges } = this.glowLayers;
+    if (edges.length < exposures) edges.push(createGlowEdgeLayer(scene, edges.length, exposures));
+    return [...edges, nodes, glow.layer];
+  }
+
+  /** The graph as discs and lines that cover each other. */
+  private inkLayers(scene: WindowScene): Layer[] {
     const edgeView = this.edges?.view ?? null;
     if (!edgeView) {
       this.edgeLayers = null;
@@ -551,16 +615,7 @@ export class GpuGraph {
     if (this.nodeLayer?.scene !== scene) {
       this.nodeLayer = { scene, layer: createNodeLayer(scene) };
     }
-    const layers: Layer[] = [...(this.edgeLayers?.layers ?? []), this.nodeLayer.layer];
-    const hovered = this.hovered;
-    if (hovered !== null) {
-      // The overlay resolves ids to indices; the hovered node is already an
-      // index, so the one id it is given resolves to it directly.
-      layers.push(createHighlightNodeLayer(scene, ["hovered"], () => hovered));
-    }
-    if (this.labels.length > 0) layers.push(createLabelLayer(this.labels));
-    layers.push(...this.overlayLayers);
-    this.deck.setProps({ layers });
+    return [...(this.edgeLayers?.layers ?? []), this.nodeLayer.layer];
   }
 
   private rankLabelCandidates(window: GraphWindow, scene: WindowScene): LabelCandidate[] {
@@ -596,7 +651,7 @@ export class GpuGraph {
       anchor: ({ index, box }): LabelAnchor => {
         const radiusPx = Math.min(
           NODE_RADIUS_MAX_PX,
-          Math.max(NODE_RADIUS_MIN_PX, scene.nodeRadii[index] * scale),
+          Math.max(this.glow ? GLOW_NODE_RADIUS_MIN_PX : NODE_RADIUS_MIN_PX, scene.nodeRadii[index] * scale),
         );
         return {
           x: scene.nodePositions[index * 3] * scale,
@@ -618,7 +673,7 @@ export class GpuGraph {
         label: text,
         position: anchor.position,
         offset: anchor.offset,
-        color: DEFAULT_LABEL_COLOR,
+        color: this.glow ? GLOW_LABEL_COLOR : DEFAULT_LABEL_COLOR,
         rank: {
           tier: "ambient",
           degree: scene.nodeDegree[index],
