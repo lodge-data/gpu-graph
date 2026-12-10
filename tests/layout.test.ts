@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { buildHierarchy } from "../src/layout/coarsen.ts";
 import { canonicalEdges, splitComponents } from "../src/layout/graph.ts";
 import { degreeLodRank, layoutGraph } from "../src/layout/index.ts";
-import { sunflowerCenters } from "../src/layout/multilevel.ts";
+import { runForce, sunflowerCenters } from "../src/layout/multilevel.ts";
 import { syntheticGraph } from "../src/synthetic.ts";
 
 describe("canonicalEdges", () => {
@@ -56,6 +56,15 @@ describe("sunflowerCenters", () => {
     expect(centers[0]).toBe(0);
     expect(centers[1]).toBe(0);
     expect(Math.hypot(centers[2], centers[3])).toBeGreaterThan(0);
+  });
+});
+
+describe("runForce", () => {
+  it("repels at any distance, so no ring forms where a cutoff would end it", () => {
+    // Two nodes pushed only by each other, far past the old 400-unit limit.
+    const seeds = Float64Array.from([-1000, 0, 1000, 0, 0, 5000, 0, 5010]);
+    const moved = runForce({ seeds, links: Int32Array.from([2, 3]), iterations: 1, alpha: 1, alphaDecay: 0 });
+    expect(moved[2] - moved[0]).toBeGreaterThan(2000);
   });
 });
 
