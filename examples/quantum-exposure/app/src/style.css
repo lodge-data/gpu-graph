@@ -1,14 +1,15 @@
-/* Lodge's dark theme: the same tokens and faces as the Lodge app
-   (frontend/src/index.css, `.dark`). */
+/* Lodge's default dark theme (Neutral palette, Dark mode): the same tokens
+   and faces as the Lodge app's `.dark` block. */
 :root {
-  --ink: oklch(0.13 0.04 265);
-  --ink-raised: oklch(0.17 0.045 265);
-  --ink-hover: oklch(0.26 0.05 265);
-  --ink-line: oklch(0.32 0.055 265);
-  --paper: oklch(0.96 0.018 265);
-  --muted: oklch(0.72 0.03 265);
-  --faint: color-mix(in oklch, var(--muted) 72%, var(--ink));
-  --primary: oklch(0.72 0.2 265);
+  --ink: #282828;
+  --ink-raised: #2d2d2d;
+  --ink-hover: #404040;
+  --ink-line: #494949;
+  --input: #686868;
+  --paper: #ededed;
+  --muted: #bcbcbc;
+  --faint: #9a9a9a;
+  --primary: #81baff;
   --radius: 6px;
   --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
@@ -84,7 +85,7 @@ code {
   padding: 16px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: color-mix(in oklch, var(--ink-raised) 96%, transparent);
+  background: color-mix(in srgb, var(--ink-raised) 97%, transparent);
   border: 1px solid var(--ink-line);
   border-radius: var(--radius);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
@@ -147,9 +148,9 @@ h1 {
   width: 100%;
   height: 36px;
   padding: 0 12px;
-  border: 1px solid var(--ink-line);
+  border: 1px solid var(--input);
   border-radius: var(--radius);
-  background: var(--ink);
+  background: color-mix(in srgb, var(--input) 30%, transparent);
   color: var(--paper);
   font-family: var(--mono);
   font-size: 13px;
@@ -165,7 +166,7 @@ h1 {
 #search-input:focus {
   outline: none;
   border-color: var(--primary);
-  box-shadow: 0 0 0 3px color-mix(in oklch, var(--primary) 30%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 50%, transparent);
 }
 
 #suggestions {
@@ -400,7 +401,7 @@ h1 {
   padding: 0 12px;
   border: 1px solid var(--ink-line);
   border-radius: var(--radius);
-  background: color-mix(in oklch, var(--ink-raised) 92%, transparent);
+  background: color-mix(in srgb, var(--ink-raised) 92%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   font-size: 13px;
@@ -416,7 +417,7 @@ h1 {
 .pill svg {
   width: 15px;
   height: 15px;
-  fill: var(--primary);
+  fill: var(--paper);
 }
 
 .pill .count {
